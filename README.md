@@ -54,7 +54,7 @@ Each message key is scoped to its sending Session. An exact repeat returns the o
 The receipt has one of three outcomes.
 
 - `accepted` confirms insertion into the recipient inbox. It does not mean that the recipient has run or replied.
-- `rejected` confirms a known pre-delivery refusal, such as an archived or self target.
+- `rejected` confirms a known pre-delivery refusal from the Host, such as an archived or subagent-owned target. Invalid arguments, including a self target, fail before a receipt is created.
 - `unknown` means the Host could not prove whether insertion happened. Call `session_receipt` with the same key. The network never retries an unknown delivery automatically.
 
 ## Storage and lifecycle
