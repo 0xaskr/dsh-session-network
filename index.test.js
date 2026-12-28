@@ -198,6 +198,7 @@ test('rejects endpoint creation from a subagent', async t => {
   const f = fixture(t)
   f.exec.agent = { ...f.caller, session: { header: { origin: 'subagent' } } }
   await assert.rejects(f.tool('session_open').execute({ request_id: 'subagent' }, f.exec), /top-level/)
+  await assert.rejects(f.tool('session_inspect').execute({ session_id: f.caller.id }, f.exec), /top-level/)
   assert.equal(f.create.mock.callCount(), 0)
 })
 

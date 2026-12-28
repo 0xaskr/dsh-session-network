@@ -459,6 +459,9 @@ export function apply(ctx) {
     description: 'Inspect one exact Session endpoint without waking it.',
     parameters: inspectParameters,
     output,
-    execute: async (args, exec) => inspectSession(ctx, store, checkKey(supplied(args).session_id, 'session_id'), exec.signal),
+    execute: async (args, exec) => {
+      topLevel(exec)
+      return inspectSession(ctx, store, checkKey(supplied(args).session_id, 'session_id'), exec.signal)
+    },
   })
 }
