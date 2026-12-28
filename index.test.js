@@ -6,7 +6,7 @@ function fixture(t) {
   const controller = new AbortController()
   const caller = { id: 'session-caller', session: { header: { agentPreset: 'standard' } } }
   const exec = { signal: controller.signal, agent: caller }
-  const workspace = { id: 'workspace-dsa', defaultEnvironmentId: 'environment-dsa', title: 'dsa_train/pallas-kernel', path: '/work/dsa' }
+  const workspace = { id: 'workspace-dsa', defaultEnvironmentId: 'environment-dsa', title: 'dsa_train/pallas-kernel' }
   const workspaces = [workspace]
   const environments = new Map([['environment-dsa', '/work/dsa']])
   const sessions = new Map()
@@ -106,7 +106,7 @@ function fixture(t) {
         const id = `workspace-${workspaces.length}`
         const defaultEnvironmentId = `environment-${workspaces.length}`
         environments.set(defaultEnvironmentId, path)
-        const item = { id, defaultEnvironmentId, title: path.split('/').at(-1), path }
+        const item = { id, defaultEnvironmentId, title: path.split('/').at(-1) }
         workspaces.push(item)
         return item
       },
@@ -217,7 +217,7 @@ test('uses a validated per-Session model route without changing the global defau
 
 test('rejects an ambiguous Workspace title without creating a Session', async t => {
   const f = fixture(t)
-  f.ctx.workspaceRegistry.list().push({ id: 'workspace-ambiguous', defaultEnvironmentId: 'environment-other', title: 'dsa_train/pallas-kernel', path: '/work/other' })
+  f.ctx.workspaceRegistry.list().push({ id: 'workspace-ambiguous', defaultEnvironmentId: 'environment-other', title: 'dsa_train/pallas-kernel' })
   await assert.rejects(tool(f).execute({ request_id: 'one', workspace: 'dsa_train/pallas-kernel', prompt: 'x' }, f.exec), /ambiguous/)
   assert.equal(f.create.mock.callCount(), 0)
 })
