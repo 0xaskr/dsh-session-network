@@ -1,0 +1,3 @@
+- insert:
+    - id: session-spawn
+      name: '@local/session-spawn'

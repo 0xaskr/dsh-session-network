@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session spawner",
+    "description": "Create and inspect Web Sessions in a Workspace, recover groups of up to 12 roles and track replies through built-in Session messaging. Uncertain sends are held for verification. Each Session has its own model usage and approvals."
+  }
+}
