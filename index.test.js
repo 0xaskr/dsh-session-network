@@ -32,7 +32,6 @@ function fixture(t) {
   const agents = new Map()
   const registered = []
   const tables = { endpoints: new Map(), messages: new Map() }
-  const observeCalls = []
   let sendCount = 0
   let failNextSend = false
   let insertThenFail = false
@@ -71,7 +70,7 @@ function fixture(t) {
     sendCount++
     if (failNextSend) {
       failNextSend = false
-      return { isError: true, error: { info: { code: 'ABORTED' }, message: 'delivery outcome is unknown' } }
+      return { isError: true, error: { info: { code: 'ABORTED' }, message: 'local send failed' } }
     }
     const recipient = sessions.get(request.session_id)
     if (!recipient) {
@@ -120,11 +119,9 @@ function fixture(t) {
     sessions: { flush: t.mock.fn(async () => true) },
     sessionController: {
       create,
-      resolveAgent: t.mock.fn(async id => agents.has(id) ? { agent: agents.get(id) } : { error: new Error('missing agent') }),
     },
     sessionQuery: {
       observeSession: async (id, options) => {
-        observeCalls.push({ id, options })
         const observation = sessions.get(id)
         if (!observation) throw Object.assign(new Error('missing'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
         return observation
@@ -148,7 +145,6 @@ function fixture(t) {
     agents,
     registered,
     create,
-    observeCalls,
     tool,
     failSend: () => { failNextSend = true },
     failAfterInsert: () => { insertThenFail = true },
@@ -160,10 +156,10 @@ async function openPeer(f) {
   return f.tool('session_open').execute({ request_id: 'peer-open' }, f.exec)
 }
 
-test('registers only the four network primitives', t => {
+test('registers only the two network primitives', t => {
   const f = fixture(t)
   assert.deepEqual(f.registered.map(item => item.name), [
-    'session_open', 'session_send', 'session_receipt', 'session_inspect',
+    'session_open', 'session_send',
   ])
 })
 
@@ -198,7 +194,6 @@ test('rejects endpoint creation from a subagent', async t => {
   const f = fixture(t)
   f.exec.agent = { ...f.caller, session: { header: { origin: 'subagent' } } }
   await assert.rejects(f.tool('session_open').execute({ request_id: 'subagent' }, f.exec), /top-level/)
-  await assert.rejects(f.tool('session_inspect').execute({ session_id: f.caller.id }, f.exec), /top-level/)
   assert.equal(f.create.mock.callCount(), 0)
 })
 
@@ -215,12 +210,10 @@ test('delivers an opaque body with metadata and deduplicates exact sends', async
   }
   const first = await f.tool('session_send').execute(args, f.exec)
   const retry = await f.tool('session_send').execute(args, f.exec)
-  const receipt = await f.tool('session_receipt').execute({ request_id: args.request_id }, f.exec)
   assert.equal(first.status, 'accepted')
   assert.equal(first.reused, false)
   assert.equal(retry.message_id, first.message_id)
   assert.equal(retry.reused, true)
-  assert.equal(receipt.status, 'accepted')
   assert.equal(f.sendCount, 1)
   const event = f.sessions.get(peer.session_id).events[0]
   const body = event.data.inserted[0].content[0].text
@@ -230,25 +223,23 @@ test('delivers an opaque body with metadata and deduplicates exact sends', async
   assert.ok(body.endsWith(args.message))
 })
 
-test('does not resend an unknown delivery and can reconcile a late insertion', async t => {
+test('returns local send failures without retrying', async t => {
   const f = fixture(t)
   const peer = await openPeer(f)
-  const uncertain = { request_id: 'uncertain', session_id: peer.session_id, message: 'maybe delivered' }
+  const failed = { request_id: 'failed', session_id: peer.session_id, message: 'not delivered' }
   f.failSend()
-  assert.equal((await f.tool('session_send').execute(uncertain, f.exec)).status, 'unknown')
-  assert.equal((await f.tool('session_send').execute(uncertain, f.exec)).status, 'unknown')
-  assert.equal((await f.tool('session_receipt').execute(uncertain, f.exec)).status, 'unknown')
+  assert.equal((await f.tool('session_send').execute(failed, f.exec)).status, 'rejected')
+  assert.equal((await f.tool('session_send').execute(failed, f.exec)).status, 'rejected')
   assert.equal(f.sendCount, 1)
 
   const late = { request_id: 'late', session_id: peer.session_id, message: 'inserted before cancellation' }
   f.failAfterInsert()
-  assert.equal((await f.tool('session_send').execute(late, f.exec)).status, 'unknown')
-  const reconciled = await f.tool('session_receipt').execute({ request_id: late.request_id }, f.exec)
-  assert.equal(reconciled.status, 'accepted')
+  assert.equal((await f.tool('session_send').execute(late, f.exec)).status, 'rejected')
+  assert.equal((await f.tool('session_send').execute(late, f.exec)).status, 'rejected')
   assert.equal(f.sendCount, 2)
 })
 
-test('rejects self-send, conflicting message keys, and unknown receipt lookups', async t => {
+test('rejects self-send and conflicting message keys', async t => {
   const f = fixture(t)
   const peer = await openPeer(f)
   await assert.rejects(
@@ -261,28 +252,6 @@ test('rejects self-send, conflicting message keys, and unknown receipt lookups',
     f.tool('session_send').execute({ ...first, message: 'two' }, f.exec),
     /different message content/,
   )
-  assert.deepEqual(await f.tool('session_receipt').execute({ request_id: 'missing' }, f.exec), {
-    request_id: 'missing',
-    status: 'not-found',
-  })
-})
-
-test('session_inspect reads exact history without activating the target', async t => {
-  const f = fixture(t)
-  const peer = await openPeer(f)
-  const before = f.ctx.sessionController.resolveAgent.mock.callCount()
-  const result = await f.tool('session_inspect').execute({ session_id: peer.session_id }, f.exec)
-  assert.equal(result.session_id, peer.session_id)
-  assert.equal(result.endpoint_state, 'ready')
-  assert.equal(result.workspace_id, 'workspace-dsa')
-  assert.equal(f.ctx.sessionController.resolveAgent.mock.callCount(), before)
-  const call = f.observeCalls.at(-1)
-  assert.equal(call.id, peer.session_id)
-  assert.equal(call.options.projectionMode, 'all')
-  assert.deepEqual(await f.tool('session_inspect').execute({ session_id: 'session-missing' }, f.exec), {
-    session_id: 'session-missing',
-    agent_status: 'not-found',
-  })
 })
 
 test('limits tracked sends to sixty per sender per minute', async t => {

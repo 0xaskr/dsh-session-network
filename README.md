@@ -1,5 +1,5 @@
 ---
-description: "Provide durable top-level Session endpoints, opaque messages, idempotent delivery receipts, and passive inspection for DSH."
+description: "Provide durable top-level Session endpoints, opaque messages, and idempotent delivery for DSH."
 kind: "package-bundle"
 ---
 
@@ -11,14 +11,12 @@ English | [中文](README.zh.md)
 
 Provide the transport primitives for communication between independent top-level DSH Sessions. The bundle owns endpoint identity, placement, message framing, idempotency, persistence, and delivery outcome. Application meaning, task state, routing policy, replies, and recovery policy remain with the caller.
 
-The bundle registers four tools.
+The bundle registers two tools.
 
 | Tool | Purpose |
 |---|---|
 | `session_open` | Reserve and create one durable top-level Session endpoint. It sends no first task and does not choose a model or provider. |
 | `session_send` | Send one opaque text body to an exact Session ID with an idempotency key and optional opaque metadata. |
-| `session_receipt` | Read a durable receipt and reconcile an unconfirmed delivery from the recipient log. It never sends again. |
-| `session_inspect` | Read one exact Session ID and its passive status without activating the Session. |
 
 ## Table of Contents
 
@@ -42,7 +40,7 @@ dsh plugin --profile web add github:0xaskr/dsh-session-network
 
 DSH adds the package to `dsh.profile.bundles` and loads the `session-network` Host entry from [`cordis.patch.yml`](cordis.patch.yml). To pin a revision, append `#<commit-sha>` to the GitHub source.
 
-The bundle needs `ctx.tools`, `ctx.agents`, `ctx.sessions`, `ctx.sessionController`, `ctx.sessionQuery`, `ctx.workingDirectory`, `ctx.workspaceRegistry`, and `ctx.storageDomain`. It has no configuration fields. A composition must provide DSH Session control, Session query, Workspace, and Storage Domain services. The tools are available to top-level Sessions only.
+The bundle needs `ctx.tools`, `ctx.sessionController`, `ctx.sessionQuery`, `ctx.workingDirectory`, `ctx.workspaceRegistry`, and `ctx.storageDomain`. It has no configuration fields. A composition must provide DSH Session control, Session query, Workspace, and Storage Domain services. The tools are available to top-level Sessions only.
 
 ### Enable message delivery
 
@@ -94,7 +92,7 @@ The same `request_id` with a different placement is rejected. A failed creation 
 
 `kind`, `correlation_id`, and `reply_to` are copied as opaque fields. The body is framed with a versioned `DSH-SESSION-NETWORK` header because the Host message API accepts text. The body remains unchanged after the header, and the plugin does not parse application content.
 
-Each message key is scoped to its sending Session. An exact repeat returns the original receipt and never creates a second delivery. Reusing the key with different content or a different target is rejected. A sender may create at most 60 tracked message records per minute.
+Each message key is scoped to its sending Session. An exact repeat returns the original result and never creates a second delivery. Reusing the key with different content or a different target is rejected. A sender may create at most 60 tracked message records per minute.
 
 ### Delivery and failures
 
@@ -102,15 +100,8 @@ Each message key is scoped to its sending Session. An exact repeat returns the o
 |---|---|
 | `accepted` | The recipient inbox accepted the message. This says nothing about execution or reply. |
 | `rejected` | The Host confirmed a pre-delivery refusal, such as an archived or subagent-owned target. |
-| `unknown` | The Host could not prove whether insertion happened. Query `session_receipt` with the same key. |
 
-Unknown deliveries block further dispatch under that key. An exact repeat can reconcile a late inbox event, but it never sends another copy. Invalid arguments, including a self target, fail before a receipt is created.
-
-### Inspect without waking
-
-`session_inspect` takes one exact `session_id`. It reads the Session log and projections passively, reports the endpoint state when the Session belongs to this network, and does not call the Session controller to activate an Agent. It does not search by title, path fragment, role, or group.
-
------
+An exact repeat returns the original result and never sends another copy. Invalid arguments, including a self target, fail before a message record is created.
 
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
@@ -118,19 +109,17 @@ Unknown deliveries block further dispatch under that key. An exact repeat can re
 <details>
 <summary>Implementation details — click to expand</summary>
 
-`index.js` registers the four tools and keeps the transport state machine small. `session_open` derives a stable endpoint address from the caller Session and `request_id`, persists the address before Host creation, and validates the returned Session header. `session_send` records a fingerprint before calling the built-in `session_send_message` pipeline, so sender attribution and Host admission remain runtime-owned.
+`index.js` registers the two tools and keeps the transport state machine small. `session_open` derives a stable endpoint address from the caller Session and `request_id`, persists the address before Host creation, and validates the returned Session header. `session_send` records a fingerprint before calling the built-in `session_send_message` pipeline, so sender attribution and Host admission remain runtime-owned.
 
-`network-store.js` owns the `session_network` StorageDomain. The `endpoints` table stores endpoint identity and placement. The `messages` table stores the sender, target, opaque metadata, fingerprint, and receipt state. Message bodies stay in the recipient Session event log instead of being duplicated in the network store.
-
-When a send result is uncertain, `session_receipt` scans the recipient's passive history for the authenticated sender and transport envelope. A matching inbox event changes the receipt to `accepted`. No code path sends a second copy for an existing message key.
+`network-store.js` owns the `session_network` StorageDomain. The `endpoints` table stores endpoint identity and placement. The `messages` table stores the sender, target, opaque metadata, fingerprint, and send result. Message bodies stay in the recipient Session event log instead of being duplicated in the network store.
 
 ### Source map
 
 | File | Role |
 |---|---|
-| [`index.js`](index.js) | Tool definitions, endpoint lifecycle, message dispatch, receipts, and passive inspection. |
+| [`index.js`](index.js) | Tool definitions, endpoint lifecycle, and message dispatch. |
 | [`network-store.js`](network-store.js) | Durable StorageDomain declaration and single-flight writes. |
-| [`ledger.js`](ledger.js) | Shared validation, idempotency hashing, and passive history helpers. |
+| [`ledger.js`](ledger.js) | Shared validation, idempotency hashing, and passive observation helpers. |
 | [`cordis.patch.yml`](cordis.patch.yml) | Profile patch that inserts the Host plugin entry. |
 
 </details>
@@ -156,15 +145,15 @@ When a send result is uncertain, `session_receipt` scans the recipient's passive
 
 The tool schema exposes exact Session IDs, stable request keys, an opaque text body, and optional opaque correlation fields. It does not expose sender identity or permission overrides. Sender identity comes from the calling Agent at runtime.
 
-`session_open` returns the stable endpoint address and lifecycle state. `session_send` returns a receipt with `accepted`, `rejected`, or `unknown`. An accepted receipt does not mean the recipient has run or replied. `session_receipt` is the only reconciliation operation, and it never resends. `session_inspect` returns passive status for one exact ID.
+`session_open` returns the stable endpoint address and lifecycle state. `session_send` returns `accepted` or `rejected`. An accepted result does not mean the recipient has run or replied.
 
 #### Token effect
 
-The four schemas add tool definitions whenever the bundle is visible. Calls append their arguments and compact JSON receipts to the caller's history. The network layer does not add task prompts, role rosters, goals, or reply instructions.
+The two schemas add tool definitions whenever the bundle is visible. Calls append their arguments and compact JSON results to the caller's history. The network layer does not add task prompts, role rosters, goals, or reply instructions.
 
 #### KV Cache effect
 
-Changing the bundle's tool set can invalidate a live Session's cached request prefix once. Calls and receipts append to ordinary history and do not rewrite prior messages.
+Changing the bundle's tool set can invalidate a live Session's cached request prefix once. Calls and results append to ordinary history and do not rewrite prior messages.
 
 ### Delivered message
 
@@ -177,7 +166,6 @@ The recipient receives the Host's ordinary `agent-message` input. The Host sende
 - **Top-level Sessions only** — subagents cannot use this network surface.
 - **Exact addresses only** — the network does not search or resolve titles, roles, groups, or path fragments.
 - **Text messages only** — messages do not attach files and the tools do not wait for replies.
-- **Unknown delivery blocks that key** — callers must inspect the receipt and choose their own higher-level recovery policy. A late inbox event can reconcile the receipt, but the network never resends automatically.
 - **Host pipeline dependency** — `session_send` needs the built-in `session_send_message` tool and Session controller in the active composition.
 - **Per-sender rate limit** — at most 60 tracked message records are admitted per minute.
 - **No application protocol** — reply semantics, task completion, routing, and recovery remain deferred to a higher layer.

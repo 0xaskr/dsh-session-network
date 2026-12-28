@@ -44,11 +44,6 @@ export function text(value, label, max = 12000) {
   return value
 }
 
-export function inputs(event) {
-  if (event?.type === 'user/message') return [event.data]
-  return event?.type === 'agent/inbox/spliced' ? event.data.inserted : []
-}
-
 /** Observe an exact Session without activating an Agent. */
 export async function observe(ctx, id, signal, projectionMode = 'none') {
   try {

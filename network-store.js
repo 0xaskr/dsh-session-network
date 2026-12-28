@@ -1,4 +1,4 @@
-/** Durable idempotency and delivery records for the Session network layer. */
+/** Durable idempotency and send-result records for the Session network layer. */
 import { compact, Conflict, digest, requestKey } from './ledger.js'
 
 function optionalString(value) {
@@ -67,10 +67,6 @@ export function openNetworkStore(ctx) {
       const row = spec.tables[name].valueSchema.parse(compact(value))
       await (await ready()).table(name).put(key, row)
       return row
-    },
-
-    active(key) {
-      return pending.get(key)
     },
 
     serialize(operation) {

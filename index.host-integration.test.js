@@ -85,11 +85,6 @@ async function checkHost(ctx, reload) {
     }, owner)
     assert.equal(retry.message_id, sent.message_id)
     assert.equal(retry.reused, true)
-    const receipt = await invoke('session_receipt', { request_id: 'message-one' }, owner)
-    assert.equal(receipt.status, 'accepted')
-    const inspected = await invoke('session_inspect', { session_id: endpoint }, owner)
-    assert.equal(inspected.endpoint_state, 'ready')
-    assert.equal(inspected.workspace_id, workspace.id)
     const delivered = (await history(endpoint)).flatMap(event =>
       event.type === 'agent/inbox/spliced' ? event.data.inserted : event.type === 'user/message' ? [event.data] : [])
       .filter(message => message.source?.kind === 'agent-message')
@@ -116,17 +111,10 @@ async function checkHost(ctx, reload) {
     }, owner)
     assert.equal(sent.message_id, previous.message_id)
     assert.equal(sent.reused, true)
-    assert.equal((await invoke('session_receipt', { request_id: 'message-one' }, owner)).status, 'accepted')
-    const inspected = await invoke('session_inspect', { session_id: endpoint }, owner)
-    assert.equal(inspected.endpoint_state, 'ready')
     const delivered = (await history(endpoint)).flatMap(event =>
       event.type === 'agent/inbox/spliced' ? event.data.inserted : event.type === 'user/message' ? [event.data] : [])
       .filter(message => message.source?.kind === 'agent-message')
     assert.equal(delivered.length, 1)
-    assert.deepEqual(await invoke('session_inspect', { session_id: 'session-missing' }, owner), {
-      session_id: 'session-missing',
-      agent_status: 'not-found',
-    })
     await writeFile(report, JSON.stringify({ ...previous, phase: process.env.HOST_TEST_PHASE }))
   }
 }
@@ -166,7 +154,7 @@ async function runHost(root, phase) {
 
 if (import.meta.main) {
   const { default: test } = await import('node:test')
-  test('installed Host persists Session endpoints, opaque receipts, and exact retries across restart', async t => {
+  test('installed Host persists Session endpoints and exact retries across restart', async t => {
     const parent = await realpath(os.tmpdir())
     const root = await mkdtemp(path.join(parent, 'dsh-session-network-host-it-'))
     t.after(async () => {
