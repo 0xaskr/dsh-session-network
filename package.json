@@ -5,7 +5,7 @@
   "scripts": { "test": "node --test index.test.js", "test:host": "node --test index.host-integration.test.js" },
   "private": true,
   "type": "module",
-  "description": "Minimal durable endpoints, opaque messages, and idempotent delivery for top-level DSH Sessions.",
+  "description": "Minimal durable Session endpoints and idempotent opaque messaging for top-level DSH Sessions.",
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",

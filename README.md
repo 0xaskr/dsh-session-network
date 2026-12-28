@@ -1,5 +1,5 @@
 ---
-description: "Provide durable top-level Session endpoints, opaque messages, and idempotent delivery for DSH."
+description: "Provide durable top-level Session endpoints and idempotent opaque messaging for DSH."
 kind: "package-bundle"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Provide the transport primitives for communication between independent top-level DSH Sessions. The bundle owns endpoint identity, placement, message framing, idempotency, persistence, and delivery outcome. Application meaning, task state, routing policy, replies, and recovery policy remain with the caller.
+Provide two transport primitives for independent top-level DSH Sessions. One creates a durable Session endpoint. The other sends an opaque text message to an exact Session ID. The bundle handles endpoint placement, message framing, idempotency, persistence, and the immediate send outcome. Message interpretation, task orchestration, routing, and replies remain with the caller.
 
 The bundle registers two tools.
 

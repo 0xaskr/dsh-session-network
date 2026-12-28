@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Session network",
-    "description": "Provide durable top-level Session endpoints, opaque messages, and idempotent delivery. Application semantics remain with the caller."
+    "description": "Provide durable top-level Session endpoints and idempotent opaque messaging. Application semantics remain with the caller."
   }
 }
