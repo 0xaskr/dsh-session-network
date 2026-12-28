@@ -1,5 +1,5 @@
 ---
-description: "Provide durable top-level Session endpoints and idempotent opaque messaging for DSH."
+description: "DSH Session tools and a CLI for opening Sessions, sending messages and searching Session history."
 kind: "package-bundle"
 ---
 
@@ -11,7 +11,7 @@ English | [中文](README.zh.md)
 
 Provide two transport primitives for independent top-level DSH Sessions. One creates a durable Session endpoint. The other sends an opaque text message to an exact Session ID. The bundle handles endpoint placement, message framing, idempotency, persistence, and the immediate send outcome. Message interpretation, task orchestration, routing, and replies remain with the caller.
 
-The bundle registers two tools.
+The bundle registers two tools inside DSH. Codex, Claude and other external clients can [use the CLI](#external-cli) to open Sessions, send messages and search Session history.
 
 | Tool | Purpose |
 |---|---|
@@ -21,6 +21,7 @@ The bundle registers two tools.
 ## Table of Contents
 
 - [Use this package](#use-this-package)
+- [CLI for external agents](#external-cli)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
@@ -103,6 +104,45 @@ Each message key is scoped to its sending Session. An exact repeat returns the o
 
 An exact repeat returns the original result and never sends another copy. Invalid arguments, including a self target, fail before a message record is created.
 
+<a id="external-cli"></a>
+## CLI for external agents
+
+Codex, Claude and scripts can use `dsh-session-network` with a running DSH Web Host. The CLI uses the built-in Web API and sidebar search index. It works without installing the Host bundle or enabling extra tools. Tested with Node.js 24 and DSH `0.4.0-rc.1`.
+
+### Connect
+
+From the repository root, run `npm install -g .` or use `node /path/to/dsh-session-network/cli.js` in place of the command. Start `dsh --profile web --no-open` or use an existing Host. In Bash, paste the full login URL printed after `dsh web:` at the hidden prompt.
+
+```bash
+read -rsp 'DSH Web URL > ' DSH_LOGIN_URL
+printf '\n'
+export DSH_LOGIN_URL
+```
+
+**Give this environment variable only to trusted clients.** The default login URL contains an owner token. Keep it out of prompts, logs and shell history. Refresh it when the Host restarts and run `unset DSH_LOGIN_URL` when finished.
+
+### Open, send and search
+
+```bash
+# Open a blank Session in this directory and capture its ID with jq.
+sid=$(dsh-session-network open --cwd "$PWD" | jq -er .session_id)
+dsh-session-network send "$sid" 'Review the current diff.' --from Codex
+printf '%s\n' 'Summarize the test results.' | dsh-session-network send "$sid" --mode queue
+dsh-session-network search 'test results'
+```
+
+Each command writes one JSON object to stdout. Errors go to stderr and exit nonzero. Run `dsh-session-network --help` for options.
+
+| Command | Behavior |
+|---|---|
+| `open` | Create a new blank Session. Defaults to the current directory. Pass `--cwd PATH` or `--workspace-id ID`. Save the returned `session_id`. |
+| `send SESSION_ID [MESSAGE]` | Use an existing ID from `open`, `search` or the plugin's `session_open`. Omit the message to read stdin. The default `steer` inserts at the next input boundary. `--mode queue` waits for the next turn. Both wake an idle Session. |
+| `search QUERY` | Search across workspaces visible in the Web sidebar. The default excludes archived Sessions. Use `--archived include` or `--archived only` to change the scope and `--expanded` for a larger result window. |
+
+Web prompts are recorded as `user` input. `--from Codex` adds the text label `[From: Codex]` without authenticating the sender. A send returns `request_id` and `accepted` as soon as the Host accepts the prompt. It does not wait for a reply. Each send generates a new ID. Use `--request-id ID` for an identical retry in the same Session. DSH ignores changes to the text under an already accepted ID.
+
+Search returns `items` with `session_id`, optional `title`, matched `field` and `snippet`. Check `has_more` for more matches and `complete` for index coverage. When `complete` is false, an empty result is inconclusive.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 
@@ -118,6 +158,8 @@ An exact repeat returns the original result and never sends another copy. Invali
 | File | Role |
 |---|---|
 | [`index.js`](index.js) | Tool definitions, endpoint lifecycle, and message dispatch. |
+| [`cli.js`](cli.js) | External `open`, `send` and `search` commands. |
+| [`web-client.js`](web-client.js) | DSH Web authentication, RPC requests and streamed search. |
 | [`network-store.js`](network-store.js) | Durable StorageDomain declaration and single-flight writes. |
 | [`ledger.js`](ledger.js) | Shared validation, idempotency hashing, and passive observation helpers. |
 | [`cordis.patch.yml`](cordis.patch.yml) | Profile patch that inserts the Host plugin entry. |
@@ -164,7 +206,7 @@ The recipient receives the Host's ordinary `agent-message` input. The Host sende
 <a id="known-limitations-and-deferred-work"></a>
 
 - **Top-level Sessions only** — subagents cannot use this network surface.
-- **Exact addresses only** — the network does not search or resolve titles, roles, groups, or path fragments.
+- **Exact addresses only** — the model tools require exact Session IDs. External clients can use the CLI's `search` command to find IDs.
 - **Text messages only** — messages do not attach files and the tools do not wait for replies.
 - **Host pipeline dependency** — `session_send` needs the built-in `session_send_message` tool and Session controller in the active composition.
 - **Per-sender rate limit** — at most 60 tracked message records are admitted per minute.
@@ -181,9 +223,12 @@ Run the unit and Host checks from the package root.
 ```bash
 npm test
 npm run test:host
+npm run test:web
 git diff --check
 ```
 
 The Host integration fixture disables `sdk-app-startup` and `sdk-jsonrpc-server` because the managed test runner presents child stdin as an already-ending stream. The fixture owns `appExit` and still verifies endpoint and message persistence across a Host restart.
+
+The CLI test starts a separate Web Host on a random loopback port with a temporary home and model providers disabled.
 
 </details>

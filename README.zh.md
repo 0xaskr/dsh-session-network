@@ -6,7 +6,7 @@
 
 为相互独立的顶层 DSH 会话提供两个基础工具。一个创建持久化会话端点，另一个向确切的 Session ID 发送不透明文本消息。配置包负责端点位置、消息封装、幂等、持久化和即时投递结果。消息如何解释、任务如何编排、如何路由和回复由调用方负责。
 
-该配置包注册两个工具。
+该配置包在 DSH 内注册两个工具。Codex、Claude 等外部客户端可以[通过 CLI 创建会话、发送消息和搜索历史](#external-cli)。
 
 | 工具 | 用途 |
 |---|---|
@@ -16,6 +16,7 @@
 ## 目录
 
 - [使用此包](#use-this-package)
+- [外部 Agent 使用 CLI](#external-cli)
 - [理解实现](#understand-the-implementation)
 - [进一步探索](#further-exploration)
 - [模型体验](#model-experience)
@@ -24,6 +25,7 @@
 
 -----
 
+<a id="use-this-package"></a>
 ## 使用此包
 
 从 GitHub 将 `dsh-session-network` 安装到 DSH Web 配置中。
@@ -97,6 +99,45 @@ DSH 会把包名加入 `dsh.profile.bundles`，并通过包内的 [`cordis.patch
 
 完全相同的重复调用返回原结果，不会再次发送副本。包括自发自收在内的无效参数会在创建消息记录之前失败。
 
+<a id="external-cli"></a>
+## 外部 Agent 使用 CLI
+
+Codex、Claude 和脚本可以用 `dsh-session-network` 连接运行中的 DSH Web Host。CLI 直接使用内置 Web API 和侧边栏搜索索引，无需在 Host 安装本插件或启用额外工具。已在 Node.js 24 和 DSH `0.4.0-rc.1` 上验证。
+
+### 连接 Web Host
+
+在仓库根目录运行 `npm install -g .` 安装命令，也可直接用 `node /path/to/dsh-session-network/cli.js` 代替命令名。运行 `dsh --profile web --no-open` 或使用已有 Host。在 Bash 中执行以下命令，看到提示后，粘贴启动时 `dsh web:` 后面的完整登录 URL，输入时不会回显。
+
+```bash
+read -rsp 'DSH Web URL > ' DSH_LOGIN_URL
+printf '\n'
+export DSH_LOGIN_URL
+```
+
+**只向可信客户端提供该环境变量。** 默认登录 URL 含有 owner 令牌，请勿写入提示词、日志或命令历史。Host 重启后需更新地址，使用完毕可运行 `unset DSH_LOGIN_URL`。
+
+### 创建会话、发送消息和搜索
+
+```bash
+# 在当前目录创建空白会话，用 jq 取出 ID。
+sid=$(dsh-session-network open --cwd "$PWD" | jq -er .session_id)
+dsh-session-network send "$sid" '请审查当前代码差异。' --from Codex
+printf '%s\n' '请总结测试结果。' | dsh-session-network send "$sid" --mode queue
+dsh-session-network search '测试结果'
+```
+
+每条命令向标准输出写入一个 JSON 对象。失败时向标准错误输出原因并返回非零退出码。运行 `dsh-session-network --help` 查看选项。
+
+| 命令 | 行为 |
+|---|---|
+| `open` | 每次新建空白会话，默认使用当前目录。可指定 `--cwd PATH` 或 `--workspace-id ID`。保存返回的 `session_id`。 |
+| `send SESSION_ID [MESSAGE]` | 使用 `open`、`search` 或插件 `session_open` 返回的已有 ID。省略正文时读取标准输入。默认 `steer` 在下一个输入点插话，`--mode queue` 排到下一轮。两种模式都会唤醒空闲会话。 |
+| `search QUERY` | 跨工作区搜索 Web 侧边栏可见的会话。默认排除已归档会话，`--archived include` 包含归档，`--archived only` 只查归档。使用 `--expanded` 扩大结果范围。 |
+
+Web 消息记为 `user` 输入。`--from Codex` 只添加 `[From: Codex]` 文本前缀，无法验证身份。Host 接收后，`send` 返回 `request_id` 和 `accepted`，不等待回复。每条新消息自动生成 ID。只在同一会话重试原消息时复用 `--request-id ID`，DSH 会忽略同一 ID 下改动后的正文。
+
+搜索结果的 `items` 包含 `session_id`、可选标题 `title`、命中字段 `field` 和摘录 `snippet`。`has_more` 表示还有更多匹配，`complete` 表示索引是否覆盖全部历史。`complete` 为假时，空结果也可能是索引尚未覆盖相关内容。
+
 <a id="understand-the-implementation"></a>
 ## 理解实现
 
@@ -112,6 +153,8 @@ DSH 会把包名加入 `dsh.profile.bundles`，并通过包内的 [`cordis.patch
 | 文件 | 职责 |
 |---|---|
 | [`index.js`](index.js) | 工具定义、端点生命周期和消息分发。 |
+| [`cli.js`](cli.js) | 面向外部客户端的 `open`、`send` 和 `search` 命令。 |
+| [`web-client.js`](web-client.js) | DSH Web 认证、RPC 调用和流式搜索。 |
 | [`network-store.js`](network-store.js) | 持久化 StorageDomain 声明和单飞写入。 |
 | [`ledger.js`](ledger.js) | 共享校验、幂等哈希和端点观察辅助函数。 |
 | [`cordis.patch.yml`](cordis.patch.yml) | 插入 Host 插件条目的 profile 补丁。 |
@@ -158,7 +201,7 @@ DSH 会把包名加入 `dsh.profile.bundles`，并通过包内的 [`cordis.patch
 <a id="known-limitations-and-deferred-work"></a>
 
 - **仅限顶层 Session** — subagent 不能使用这组网络工具。
-- **只接受确切地址** — 网络层不会搜索或解析标题、角色、组名或路径片段。
+- **只接受确切地址** — 模型工具按确切 Session ID 投递。外部客户端可通过 CLI 的 `search` 命令查找 ID。
 - **仅支持文本消息** — 消息不能附加文件，工具也不会等待回复。
 - **依赖 Host 流水线** — `session_send` 需要活动组合中提供内置 `session_send_message` 工具和 Session controller。
 - **发送方速率限制** — 每个发送方每分钟最多接纳 60 条持久化消息记录。
@@ -175,9 +218,12 @@ DSH 会把包名加入 `dsh.profile.bundles`，并通过包内的 [`cordis.patch
 ```bash
 npm test
 npm run test:host
+npm run test:web
 git diff --check
 ```
 
 Host 集成夹具会禁用 `sdk-app-startup` 和 `sdk-jsonrpc-server`，因为受管测试运行器把子进程 stdin 呈现为已结束的流。夹具自行管理 `appExit`，仍会验证 Host 重启后的端点和消息持久化。
+
+CLI 测试使用临时主目录，在本机回环地址的随机端口启动独立 Web Host，并禁用模型服务。
 
 </details>

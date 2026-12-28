@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Session network",
-    "description": "Provide durable top-level Session endpoints and idempotent opaque messaging. Application semantics remain with the caller."
+    "description": "Open durable top-level DSH Sessions and send idempotent text messages. External agents can open Sessions, send messages and search history through the CLI."
   }
 }

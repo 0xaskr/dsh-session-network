@@ -2,21 +2,30 @@
   "name": "dsh-session-network",
   "version": "3.0.0",
   "engines": { "dsh": "^0.4.0-rc.1" },
-  "scripts": { "test": "node --test index.test.js", "test:host": "node --test index.host-integration.test.js" },
+  "scripts": {
+    "test": "node --test index.test.js cli.test.js",
+    "test:host": "node --test index.host-integration.test.js",
+    "test:web": "node --test cli.host-integration.test.js"
+  },
   "private": true,
   "type": "module",
-  "description": "Minimal durable Session endpoints and idempotent opaque messaging for top-level DSH Sessions.",
+  "description": "DSH Session tools and a CLI for opening Sessions, sending messages and searching Session history.",
+  "bin": { "dsh-session-network": "./cli.js" },
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
+    "cli.js",
+    "web-client.js",
     "index.js",
     "ledger.js",
     "network-store.js",
     "index.test.js",
     "index.host-integration.test.js",
+    "cli.test.js",
+    "cli.host-integration.test.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
