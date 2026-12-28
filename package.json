@@ -1,5 +1,5 @@
 {
-  "name": "@local/session-network",
+  "name": "dsh-session-network",
   "version": "3.0.0",
   "engines": { "dsh": "^0.4.0-rc.1" },
   "scripts": { "test": "node --test index.test.js", "test:host": "node --test index.host-integration.test.js" },

@@ -3,7 +3,7 @@ description: "Provide durable top-level Session endpoints, opaque messages, idem
 kind: "package-bundle"
 ---
 
-# @local/session-network
+# dsh-session-network
 
 English | [中文](README.zh.md)
 
@@ -34,19 +34,26 @@ The bundle registers four tools.
 <a id="use-this-package"></a>
 ## Use this package
 
-Add `@local/session-network` to the target DSH profile and apply the shipped [`cordis.patch.yml`](cordis.patch.yml). The patch inserts the `session-network` Host entry. The current local Web profile links this package from `/home/askr/dsh_tmp/session-network`.
+Install `dsh-session-network` from GitHub in the DSH Web profile.
+
+```sh
+dsh plugin --profile web add github:0xaskr/dsh-session-network
+```
+
+DSH adds the package to `dsh.profile.bundles` and loads the `session-network` Host entry from [`cordis.patch.yml`](cordis.patch.yml). To pin a revision, append `#<commit-sha>` to the GitHub source.
 
 The bundle needs `ctx.tools`, `ctx.agents`, `ctx.sessions`, `ctx.sessionController`, `ctx.sessionQuery`, `ctx.workingDirectory`, `ctx.workspaceRegistry`, and `ctx.storageDomain`. It has no configuration fields. A composition must provide DSH Session control, Session query, Workspace, and Storage Domain services. The tools are available to top-level Sessions only.
 
-### Minimal profile patch
+### Enable message delivery
+
+For `session_send`, enable the built-in `session_send_message` tool in the Web profile's `cordis.patch.yml`.
 
 ```yaml
-- insert:
-    - id: session-network
-      name: '@local/session-network'
+- id: tool-session-control
+  disabled: false
 ```
 
-The package's `dsh.bundle.patch` points to the same patch, so a bundle-aware profile can load it without repeating the row. The package is private and intended for a linked local installation or a source checkout from [the GitHub repository](https://github.com/0xaskr/dsh-session-network).
+Run `dsh --profile web --dump-config` to check that `dsh-session-network` appears once as a bundle and `tool-session-control` is enabled.
 
 ### Choose the boundary
 

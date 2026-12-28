@@ -3,7 +3,7 @@ description: "为 DSH 提供持久化顶层会话端点、不透明消息、幂�
 kind: "package-bundle"
 ---
 
-# @local/session-network
+# dsh-session-network
 
 [English](README.md) | 中文
 
@@ -34,19 +34,26 @@ kind: "package-bundle"
 <a id="use-this-package"></a>
 ## 使用此包
 
-把 `@local/session-network` 加入目标 DSH profile，并应用随包提供的 [`cordis.patch.yml`](cordis.patch.yml)。该补丁插入 `session-network` Host 条目。当前本机 Web profile 从 `/home/askr/dsh_tmp/session-network` 链接此包。
+从 GitHub 将 `dsh-session-network` 安装到 DSH Web 配置中。
+
+```sh
+dsh plugin --profile web add github:0xaskr/dsh-session-network
+```
+
+DSH 会把包名加入 `dsh.profile.bundles`，并通过包内的 [`cordis.patch.yml`](cordis.patch.yml) 加载 `session-network` Host 条目。要固定版本，可以在 GitHub 安装源末尾加上 `#<提交 SHA>`。
 
 该配置包需要 `ctx.tools`、`ctx.agents`、`ctx.sessions`、`ctx.sessionController`、`ctx.sessionQuery`、`ctx.workingDirectory`、`ctx.workspaceRegistry` 和 `ctx.storageDomain`。它没有配置字段。组合必须提供 DSH Session 控制、Session 查询、Workspace 和 Storage Domain 服务。工具只允许顶层 Session 使用。
 
-### 最小 profile 补丁
+### 启用消息投递
+
+使用 `session_send` 前，在 Web 配置的 `cordis.patch.yml` 中启用内置工具 `session_send_message`。
 
 ```yaml
-- insert:
-    - id: session-network
-      name: '@local/session-network'
+- id: tool-session-control
+  disabled: false
 ```
 
-包内的 `dsh.bundle.patch` 指向同一个补丁，因此支持 bundle 的 profile 无需重复写入该条目。本包是私有包，适合本机链接安装，或从 [GitHub 仓库](https://github.com/0xaskr/dsh-session-network)获取源码。
+运行 `dsh --profile web --dump-config`，确认 `dsh-session-network` 只加载一次，且 `tool-session-control` 已启用。
 
 ### 边界选择
 

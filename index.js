@@ -18,7 +18,7 @@ import {
 } from './ledger.js'
 import { openNetworkStore } from './network-store.js'
 
-export const name = 'session-network'
+export const name = 'dsh-session-network'
 export const inject = [
   'tools',
   'agents',
