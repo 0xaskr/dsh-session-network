@@ -203,7 +203,7 @@ Web 消息记为 `user` 输入。`--from Codex` 只添加 `[From: Codex]` 文本
 
 工具 Schema 暴露确切 Session ID、稳定请求键、不透明文本正文和可选不透明关联字段。它不会暴露发送方身份或权限覆盖参数。发送方身份由运行时从调用 Agent 获取。
 
-`session_open` 返回稳定端点地址和生命周期状态。`session_send` 返回 `accepted` 或 `rejected`。`accepted` 不代表收件方已经执行或回复。
+`session_open` 返回稳定端点地址和生命周期状态。`session_send` 返回 `accepted`、`rejected` 或 `unknown`。`accepted` 不代表收件方已经执行或回复；`unknown` 会持久化，重试不会再次投递。
 
 #### Token 影响
 

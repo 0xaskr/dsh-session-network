@@ -37,6 +37,7 @@ function fixture(t) {
   let sendCount = 0
   let failNextSend = false
   let insertThenFail = false
+  let failInitialSave = false
   let failAcceptedSave = false
   let messagePuts = 0
 
@@ -111,9 +112,13 @@ function fixture(t) {
         get: key => tables[name].get(key),
         entries: () => tables[name].entries(),
         put: async (key, row) => {
-          if (name === 'messages') {
-            messagePuts++
-            if (failAcceptedSave && messagePuts === 2) throw new Error('result persistence failed')
+            if (name === 'messages') {
+              messagePuts++
+              if (failInitialSave && messagePuts === 1) {
+                failInitialSave = false
+                throw new Error('initial persistence failed')
+              }
+              if (failAcceptedSave && messagePuts === 2) throw new Error('result persistence failed')
           }
           tables[name].set(key, structuredClone(spec.tables[name].valueSchema.parse(row)))
         },
@@ -160,6 +165,7 @@ function fixture(t) {
     tool,
     failSend: () => { failNextSend = true },
     failAfterInsert: () => { insertThenFail = true },
+    failInitialSave: () => { failInitialSave = true },
     failAcceptedSave: () => { failAcceptedSave = true },
     hideWorkspaces: () => { listedWorkspaces = [] },
     detachFromWorkspace: id => { workspace.sessionIds = workspace.sessionIds.filter(item => item !== id) },
@@ -297,6 +303,22 @@ test('does not downgrade an accepted delivery when result persistence fails', as
   assert.equal(retry.status, 'unknown')
   assert.equal(retry.reused, true)
   assert.equal(f.sendCount, 1)
+})
+
+test('does not count an initial persistence failure against the rate window', async t => {
+  const f = fixture(t)
+  const peer = await openPeer(f)
+  f.failInitialSave()
+  await assert.rejects(
+    f.tool('session_send').execute({ request_id: 'initial-fail', session_id: peer.session_id, message: 'retry me' }, f.exec),
+    /initial persistence failed/,
+  )
+  for (let index = 0; index < 60; index++) {
+    const result = await f.tool('session_send').execute({
+      request_id: `after-fail-${index}`, session_id: peer.session_id, message: `message-${index}`,
+    }, f.exec)
+    assert.equal(result.status, 'accepted')
+  }
 })
 
 test('rejects self-send and conflicting message keys', async t => {

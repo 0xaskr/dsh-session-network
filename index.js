@@ -294,6 +294,7 @@ function recentWindow(table, windows, owner, now) {
   for (const [key, time] of window) {
     if (time <= now - 60_000) window.delete(key)
   }
+  if (window.size === 0) windows.delete(owner)
   return window
 }
 
@@ -356,8 +357,9 @@ async function sendMessage(ctx, store, windows, args, exec) {
           error.code = 'SESSION_NETWORK_RATE_LIMIT'
           throw error
         }
-        window.set(key, row.time)
         await store.save('messages', key, row)
+        window.set(key, row.time)
+        windows.set(owner, window)
       })
     } catch (error) {
       if (error?.code !== 'SESSION_NETWORK_RATE_LIMIT') throw error

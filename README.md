@@ -208,7 +208,7 @@ Search returns `items` with `session_id`, optional `title`, matched `field` and 
 
 The tool schema exposes exact Session IDs, stable request keys, an opaque text body, and optional opaque correlation fields. It does not expose sender identity or permission overrides. Sender identity comes from the calling Agent at runtime.
 
-`session_open` returns the stable endpoint address and lifecycle state. `session_send` returns `accepted` or `rejected`. An accepted result does not mean the recipient has run or replied.
+`session_open` returns the stable endpoint address and lifecycle state. `session_send` returns `accepted`, `rejected`, or `unknown`. An accepted result does not mean the recipient has run or replied; an unknown result is durable and will not be redelivered on retry.
 
 #### Token effect
 
