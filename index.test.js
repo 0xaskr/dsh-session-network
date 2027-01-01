@@ -203,6 +203,35 @@ test('opens one stable blank endpoint without creating a task or message', async
   assert.equal(f.observationDisposals, 2)
 })
 
+test('blank placement fields inherit the Workspace or leave the other selector intact', async t => {
+  const f = fixture(t)
+  const open = args => f.tool('session_open').execute(args, f.exec)
+  const key = { request_id: 'inherit' }
+  const peer = await open({ ...key, cwd: '', workspace_id: '' })
+  assert.equal(peer.state, 'ready')
+  assert.equal(peer.workspace_id, 'workspace-dsa')
+  for (const placement of [{}, { cwd: '  ', workspace_id: 'workspace-dsa' }, { cwd: '/work/dsa', workspace_id: null }]) {
+    assert.deepEqual(await open({ ...key, ...placement }), { ...peer, reused: true })
+  }
+  const other = await open({ request_id: 'other', cwd: '/work/elsewhere', workspace_id: '' })
+  assert.equal(other.cwd, '/work/elsewhere')
+  assert.equal(other.workspace_id, undefined)
+  await assert.rejects(open({ ...key, workspace_id: 'another', cwd: '' }), /different endpoint placement/)
+  assert.equal(f.create.mock.callCount(), 2)
+})
+
+test('blank placeholders do not relax required fields or permit two placements', async t => {
+  const f = fixture(t)
+  const open = args => f.tool('session_open').execute(args, f.exec)
+  await assert.rejects(open({ request_id: '', cwd: '' }), /request_id/)
+  await assert.rejects(open({ request_id: 'both', cwd: '/work/dsa', workspace_id: 'workspace-dsa' }), /Choose/)
+  const send = args => f.tool('session_send').execute({ request_id: 'send', session_id: 'peer', message: 'test', ...args }, f.exec)
+  await assert.rejects(send({ session_id: ' ' }), /session_id/)
+  await assert.rejects(send({ message: '\n' }), /message must be nonblank/)
+  assert.equal(f.tables.endpoints.size + f.tables.messages.size, 0)
+  assert.equal(f.sendCount, 0)
+})
+
 test('retries a stored endpoint without resolving a removed Workspace placement', async t => {
   const f = fixture(t)
   const first = await openPeer(f)
@@ -317,6 +346,25 @@ test('delivers an opaque body with metadata and deduplicates exact sends', async
   assert.match(body, /DSH-SESSION-NETWORK v1/)
   assert.match(body, /"kind":"review"/)
   assert.ok(body.endsWith(args.message))
+})
+
+test('blank metadata is omitted from the envelope and the idempotency key', async t => {
+  const f = fixture(t)
+  const peer = await openPeer(f)
+  const args = { request_id: 'blank', session_id: peer.session_id, message: '  opaque\n' }
+  const send = extra => f.tool('session_send').execute({ ...args, ...extra }, f.exec)
+  const first = await send({ kind: '', correlation_id: ' \t', reply_to: '' })
+  assert.equal(first.status, 'accepted')
+  assert.deepEqual(await send({}), { ...first, reused: true })
+  const wire = f.sessions.get(peer.session_id).events[0].data.inserted[0].content[0].text
+  assert.doesNotMatch(wire, /"(?:kind|correlation_id|reply_to)":/)
+  assert.ok(wire.endsWith(args.message))
+  await assert.rejects(send({ kind: 'probe' }), /different message content/)
+  assert.equal(f.sendCount, 1)
+  const mixed = await send({ request_id: 'mixed', kind: '  probe  ', correlation_id: '', reply_to: null })
+  assert.equal(mixed.kind, '  probe  ')
+  assert.equal(mixed.correlation_id, undefined)
+  assert.equal(mixed.reply_to, undefined)
 })
 
 test('writer-held is a durable pre-delivery rejection', async t => {

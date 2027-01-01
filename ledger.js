@@ -5,12 +5,12 @@ export const digest = value => createHash('sha256').update(JSON.stringify(value)
 export const requestKey = (caller, key) => digest([caller, key])
 export const compact = object => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined))
 
-// Tool clients sometimes materialize absent optional arguments as null. Empty
-// selectors are ignored only by read-only tools. An empty placement is an error.
-export function supplied(args, selectors = false) {
+// Some tool clients fill missing strings with null or blanks. Preserve nonblank
+// values verbatim; checkKey and text still reject missing required fields.
+export function supplied(args) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new TypeError('Expected an argument object')
   return Object.fromEntries(Object.entries(args).filter(([, value]) =>
-    value != null && !(selectors && typeof value === 'string' && !value.trim())))
+    value != null && (typeof value !== 'string' || value.trim() !== '')))
 }
 
 export class Conflict extends Error {

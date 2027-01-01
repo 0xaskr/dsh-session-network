@@ -88,7 +88,7 @@ dsh-session-network-update --profile web --ref release-tag
 }
 ```
 
-`workspace_id` 必须是确切的 Workspace ID，也可以改传绝对 `cwd`。两者都省略时继承调用方当前 Workspace 或目录。结果会返回稳定的 `session_id` 和以下状态之一。
+传入确切的 `workspace_id` 或绝对路径 `cwd`，二选一。两者都省略时继承调用方当前 Workspace 或目录。两个工具均将空字符串或纯空白的可选字段视为省略，重试时也一样。结果会返回稳定的 `session_id` 和以下状态之一。
 
 | 状态 | 含义 |
 |---|---|

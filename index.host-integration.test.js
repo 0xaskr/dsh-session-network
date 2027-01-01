@@ -75,7 +75,7 @@ async function checkHost(ctx, reload) {
     assert.equal((await openPlain(alias)).reused, true)
     await assert.rejects(openPlain(process.cwd()), /different endpoint placement/)
 
-    const opened = await invoke('session_open', { request_id: 'endpoint-one', workspace_id: workspace.id }, owner)
+    const opened = await invoke('session_open', { request_id: 'endpoint-one', workspace_id: workspace.id, cwd: '' }, owner)
     assert.equal(opened.state, 'ready', JSON.stringify(opened))
     assert.equal(opened.reused, false)
     endpoint = opened.session_id
@@ -88,6 +88,7 @@ async function checkHost(ctx, reload) {
       session_id: endpoint,
       kind: 'probe',
       correlation_id: 'integration-1',
+      reply_to: '',
       message: 'opaque integration body',
     }, owner)
     assert.equal(sent.status, 'accepted', JSON.stringify(sent))

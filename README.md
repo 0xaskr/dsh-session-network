@@ -93,7 +93,7 @@ The network deliberately leaves higher-level behavior to the caller. It has no r
 }
 ```
 
-`workspace_id` is an exact Workspace ID. An absolute `cwd` can be supplied instead. Omitting both inherits the caller's current Workspace or directory. The result contains a stable `session_id` and one of these states.
+Supply either an exact `workspace_id` or an absolute `cwd`. Omit both to inherit the caller's current Workspace or directory. Both tools treat empty or whitespace-only optional fields as omitted, including on retries. The result contains a stable `session_id` and one of these states.
 
 | State | Meaning |
 |---|---|
