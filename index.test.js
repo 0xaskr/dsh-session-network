@@ -25,6 +25,9 @@ function fixture(t) {
     defaultEnvironmentId: 'environment-dsa',
     title: 'dsa_train/pallas-kernel',
     sessionIds: ['session-caller'],
+    attachSession: t.mock.fn(async id => {
+      if (!workspace.sessionIds.includes(id)) workspace.sessionIds.push(id)
+    }),
   }
   const workspaces = [workspace]
   let listedWorkspaces = workspaces
@@ -67,7 +70,7 @@ function fixture(t) {
     }
     agents.set(id, agent)
     const selectedWorkspace = workspaces.find(item => item.id === request.workspaceId)
-    if (selectedWorkspace && !selectedWorkspace.sessionIds.includes(id)) selectedWorkspace.sessionIds.push(id)
+    await selectedWorkspace?.attachSession(id)
     return { sessionId: id }
   })
 
@@ -129,7 +132,11 @@ function fixture(t) {
   const ctx = {
     storageDomain,
     effect: setup => setup(),
-    tools: { register: tool => registered.push(tool), execute: toolBatch },
+    tools: {
+      register: tool => registered.push(tool),
+      get: (name, agent) => name === 'session_send_message' && agent === caller ? nativeSend : undefined,
+      execute: toolBatch,
+    },
     agents,
     sessions: { flush: t.mock.fn(async () => true) },
     sessionController: {
@@ -148,6 +155,7 @@ function fixture(t) {
     },
     workspaceRegistry: {
       archivedSessionIds: [],
+      get: id => listedWorkspaces.find(item => item.id === id),
       list: () => listedWorkspaces,
       resolveByPath: async path => listedWorkspaces.find(item => environments.get(item.defaultEnvironmentId) === path)
         ?? (path === '/work/link' ? workspace : undefined),
@@ -181,6 +189,19 @@ function fixture(t) {
 
 async function openPeer(f) {
   return f.tool('session_open').execute({ request_id: 'peer-open' }, f.exec)
+}
+
+async function failInitialAttach(f) {
+  const [workspace] = f.ctx.workspaceRegistry.list()
+  workspace.attachSession.mock.mockImplementationOnce(async sessionId => {
+    throw Object.assign(new Error('failed to attach'), {
+      code: 'session/workspace-attach-failed', details: { sessionId, workspaceId: workspace.id },
+    })
+  })
+  const partial = await openPeer(f)
+  assert.equal(partial.state, 'unknown')
+  assert.equal(workspace.sessionIds.includes(partial.session_id), false)
+  return { workspace, id: partial.session_id }
 }
 
 test('registers only the two network primitives', t => {
@@ -281,6 +302,55 @@ test('canonicalizes a Workspace symlink before validating the created Session', 
   const opened = await f.tool('session_open').execute({ request_id: 'symlink', cwd: '/work/link' }, f.exec)
   assert.equal(opened.state, 'ready')
   assert.equal(opened.cwd, '/work/dsa')
+})
+
+test('resume a failed workspace attach across reload without creating another Session', async t => {
+  const f = fixture(t)
+  const { workspace, id } = await failInitialAttach(f)
+  f.registered.length = 0
+  apply(f.ctx)
+  workspace.attachSession.mock.mockImplementationOnce(async () => { throw new Error('still offline') })
+  const retry = await openPeer(f)
+  assert.equal(retry.state, 'unknown')
+  assert.match(retry.warning, /still offline/)
+  const [ready, concurrent] = await Promise.all([openPeer(f), openPeer(f)])
+  assert.equal(ready.state, 'ready')
+  assert.equal(ready.session_id, id)
+  assert.equal(ready.title, 'peer-open')
+  assert.equal(concurrent.session_id, id)
+  assert.ok(workspace.sessionIds.includes(id))
+  assert.equal(f.create.mock.callCount(), 1)
+  f.detachFromWorkspace(id)
+  await assert.rejects(openPeer(f), /not attached/)
+  assert.equal(workspace.attachSession.mock.callCount(), 3)
+})
+
+test('pending attach refuses a changed directory, another owner or a removed workspace', async t => {
+  const f = fixture(t)
+  const { workspace, id } = await failInitialAttach(f)
+  const header = f.sessions.get(id).header
+  const original = header.cwd
+  header.cwd = '/elsewhere'
+  await assert.rejects(openPeer(f), /different directory/)
+  header.cwd = original
+  f.ctx.workspaceRegistry.resolveBySession = () => ({ id: 'other' })
+  await assert.rejects(openPeer(f), /not attached/)
+  f.ctx.workspaceRegistry.resolveBySession = () => undefined
+  f.hideWorkspaces()
+  await assert.rejects(openPeer(f), /missing or has moved/)
+  assert.equal(workspace.attachSession.mock.callCount(), 1)
+})
+
+test('a deleted or archived Session is not recreated for a pending attach', async t => {
+  for (const archive of [false, true]) {
+    const f = fixture(t)
+    const { workspace, id } = await failInitialAttach(f)
+    if (archive) f.ctx.workspaceRegistry.archivedSessionIds.push(id)
+    else f.sessions.delete(id)
+    assert.equal((await openPeer(f)).state, archive ? 'archived' : 'unavailable')
+    assert.equal(f.create.mock.callCount(), 1)
+    assert.equal(workspace.attachSession.mock.callCount(), 1)
+  }
 })
 
 test('does not mark an endpoint ready after Workspace detachment', async t => {
@@ -399,6 +469,51 @@ test('blank metadata is omitted from the envelope and the idempotency key', asyn
   assert.equal(mixed.reply_to, undefined)
 })
 
+test('missing delivery tool leaves the key free; accepted retries survive a later disable', async t => {
+  const f = fixture(t)
+  const peer = await openPeer(f)
+  const args = { request_id: 'offline', session_id: peer.session_id, message: 'hello' }
+  const send = () => f.tool('session_send').execute(args, f.exec)
+  const lookup = f.ctx.tools.get
+  f.ctx.tools.get = () => undefined
+  const first = await send()
+  assert.equal(first.status, 'rejected')
+  assert.equal(first.code, 'UNKNOWN_TOOL')
+  assert.equal(first.retryable, true)
+  assert.match(first.warning, /tool-session-control/)
+  assert.equal(f.tables.messages.size, 0)
+  assert.equal(f.ctx.tools.execute.mock.callCount(), 0)
+  f.ctx.tools.get = lookup
+  const accepted = await send()
+  assert.equal(accepted.status, 'accepted')
+  f.ctx.tools.get = () => undefined
+  assert.deepEqual(await send(), { ...accepted, reused: true })
+  assert.equal(f.sendCount, 1)
+})
+
+test('retry only the same envelope after an UNKNOWN_TOOL dispatch failure, even across reload', async t => {
+  const f = fixture(t)
+  const peer = await openPeer(f)
+  const args = { request_id: 'vanished', session_id: peer.session_id, message: 'hello' }
+  const send = changes => f.tool('session_send').execute({ ...args, ...changes }, f.exec)
+  f.ctx.tools.execute.mock.mockImplementationOnce(async () => ({
+    results: [{ result: { isError: true, error: { info: { code: 'UNKNOWN_TOOL' } } } }],
+  }))
+  const first = await send()
+  assert.equal(first.status, 'rejected')
+  assert.equal(first.retryable, true)
+  const row = f.tables.messages.values().next().value
+  row.status = 'unknown' // The previous release wrote this for missing tools.
+  f.registered.length = 0
+  apply(f.ctx)
+  await assert.rejects(send({ message: 'changed' }), /different message/)
+  const [accepted, concurrent] = await Promise.all([send(), send()])
+  assert.equal(accepted.status, 'accepted')
+  assert.equal(concurrent.message_id, accepted.message_id)
+  assert.equal((await send()).reused, true)
+  assert.equal(f.sendCount, 1)
+})
+
 test('writer-held is a durable pre-delivery rejection', async t => {
   const f = fixture(t)
   const peer = await openPeer(f)
@@ -477,6 +592,8 @@ test('rejects self-send and conflicting message keys', async t => {
 test('limits tracked sends to sixty per sender per minute', async t => {
   const f = fixture(t)
   const peer = await openPeer(f)
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
   for (let index = 0; index < 60; index++) {
     const result = await f.tool('session_send').execute({
       request_id: `rate-${index}`,
@@ -485,11 +602,20 @@ test('limits tracked sends to sixty per sender per minute', async t => {
     }, f.exec)
     assert.equal(result.status, 'accepted')
   }
-  const limited = await f.tool('session_send').execute({
+  const send = () => f.tool('session_send').execute({
     request_id: 'rate-limit', session_id: peer.session_id, message: 'sixty-one',
   }, f.exec)
+  const limited = await send()
   assert.equal(limited.status, 'rejected')
   assert.equal(limited.code, 'SESSION_NETWORK_RATE_LIMIT')
+  assert.equal(limited.retryable, true)
   assert.equal(f.sendCount, 60)
   assert.equal(f.tables.messages.size, 60)
+  now += 59_999
+  assert.equal((await send()).status, 'rejected')
+  now++
+  const accepted = await send()
+  assert.equal(accepted.status, 'accepted')
+  assert.deepEqual(await send(), { ...accepted, reused: true })
+  assert.equal(f.sendCount, 61)
 })

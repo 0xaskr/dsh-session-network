@@ -88,14 +88,24 @@ async function checkHost(ctx, reload) {
     assert.equal(blankHistory.filter(event => event.type === 'user/message').length, 0)
     assert.equal(blankHistory.filter(event => event.type === 'agent/inbox/spliced').length, 0)
 
-    const sent = await invoke('session_send', {
+    const packet = {
       request_id: 'message-one',
       session_id: endpoint,
       kind: 'probe',
       correlation_id: 'integration-1',
       reply_to: '',
       message: 'opaque integration body',
-    }, owner)
+    }
+    const restore = owner.ctx.tools.restrict({ deny: ['session_send_message'] })
+    try {
+      const disabled = await invoke('session_send', packet, owner)
+      assert.equal(disabled.status, 'rejected')
+      assert.equal(disabled.code, 'UNKNOWN_TOOL')
+      assert.equal(disabled.retryable, true)
+    } finally {
+      restore()
+    }
+    const sent = await invoke('session_send', packet, owner)
     assert.equal(sent.status, 'accepted', JSON.stringify(sent))
     assert.ok(sent.message_id)
     const retry = await invoke('session_send', {

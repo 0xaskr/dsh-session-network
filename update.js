@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /** Resolve a Git ref and pin the installed DSH profile to that commit. */
 import { execFile as spawnFile, spawn } from 'node:child_process'
-import { promisify } from 'node:util'
-import { parseArgs } from 'node:util'
+import { parseArgs, promisify } from 'node:util'
 
 const execFile = promisify(spawnFile)
 
@@ -15,8 +14,8 @@ export const usage = `dsh-session-network-update [options]
 Resolve a GitHub branch or tag and pin the DSH profile to its full commit.
 
   --profile NAME  DSH profile to update (default: ${DEFAULT_PROFILE})
-  --source SPEC   GitHub/Git source without HTTP credentials (default: ${DEFAULT_SOURCE})
-  --ref REF       branch, tag, refs/* name, or full commit SHA (default: ${DEFAULT_REF})
+  --source SPEC   Git source without credentials or query parameters (default: ${DEFAULT_SOURCE})
+  --ref REF       branch, tag, refs/* name, or full commit SHA (default: source #ref or ${DEFAULT_REF})
   --dry-run       print the resolved spec without changing the profile
   --help          show this help`
 
@@ -27,25 +26,50 @@ const options = {
   'dry-run': { type: 'boolean' },
 }
 
+const simpleRef = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/u
+const sourceError = () => new TypeError(
+  'Use a Git source without embedded credentials, query parameters, or unsafe ref fragments',
+)
+
 function checkSource(source) {
   if (typeof source !== 'string' || !source.trim()) throw new TypeError('--source must be nonblank')
-  const value = source.trim().replace(/^git\+/i, '')
-  if (!/^https?:/i.test(value)) return
-  const url = URL.parse(value)
-  if (!url || url.username || url.password) {
-    throw new TypeError('Use a valid HTTP(S) --source without embedded credentials; use a Git credential helper for authentication')
+  const value = source.trim()
+  if (value !== source || value.startsWith('-') || value.includes('?')) throw sourceError()
+  const [base, ref, extra] = value.replace(/^git\+/i, '').split('#')
+  if (!base || extra !== undefined || (ref !== undefined && !simpleRef.test(ref))) throw sourceError()
+  if (/^(?:https?|ssh):/i.test(base)) {
+    const url = URL.parse(base)
+    const http = /^https?:/i.test(base)
+    if (!url?.hostname || url.password || (http && url.username)) throw sourceError()
+    return
+  }
+  if (/^(?:github|gitlab|bitbucket):/i.test(base)
+    && !/^(?:github|gitlab|bitbucket):(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+$/u.test(base)) throw sourceError()
+  const at = base.indexOf('@')
+  if (at > 0 && base.slice(0, at).includes(':')) throw sourceError()
+}
+
+function checkRef(ref) {
+  if (typeof ref !== 'string' || !ref || /[\s:#?]/u.test(ref)) {
+    throw new TypeError('--ref must be a branch, tag, refs/* name, or full commit SHA')
   }
 }
 
 export function parseUpdateCommand(argv) {
-  const { values, positionals } = parseArgs({ args: argv, options, allowPositionals: true })
+  const { values, positionals, tokens } = parseArgs({ args: argv, options, allowPositionals: true, tokens: true })
   if (positionals.length) throw new Error('Unexpected positional arguments')
+  const seen = new Set()
+  for (const token of tokens) {
+    if (token.kind !== 'option') continue
+    if (seen.has(token.name)) throw new Error(`Duplicate option --${token.name}`)
+    seen.add(token.name)
+  }
   const profile = values.profile ?? DEFAULT_PROFILE
   const source = values.source ?? DEFAULT_SOURCE
-  const ref = values.ref ?? DEFAULT_REF
   if (typeof profile !== 'string' || !profile.trim()) throw new TypeError('--profile must be nonblank')
   checkSource(source)
-  if (typeof ref !== 'string' || !ref.trim() || ref.includes('#')) throw new TypeError('--ref must be a branch, tag, refs/* name, or full commit SHA')
+  const ref = values.ref ?? source.split('#')[1] ?? DEFAULT_REF
+  checkRef(ref)
   return { profile, source, ref, dryRun: values['dry-run'] === true }
 }
 
@@ -76,14 +100,14 @@ function rows(output) {
 
 export async function resolveCommit(source, ref, run = execFile) {
   checkSource(source)
+  checkRef(ref)
   if (/^[0-9a-f]{40}$/iu.test(ref)) return ref.toLowerCase()
   const candidates = refCandidates(ref)
   let output
   try {
     ({ stdout: output } = await run('git', ['ls-remote', '--exit-code', '--', remoteUrl(source), ...candidates]))
-  } catch (error) {
-    const detail = String(error?.stderr || error?.message || error).trim()
-    throw new Error(`Could not resolve ${source} ref ${ref}${detail ? `: ${detail}` : ''}`)
+  } catch {
+    throw new Error(`Could not resolve Git ref ${ref}`)
   }
   const listed = rows(output)
   const found = candidates.map(candidate => listed.find(row => row.name === candidate)).find(Boolean)

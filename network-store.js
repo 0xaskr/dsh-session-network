@@ -27,6 +27,8 @@ const spec = {
     endpoints: table(row => typeof row.sessionId === 'string'
       && (row.workspaceId === undefined || typeof row.workspaceId === 'string')
       && optionalString(row.workspace)
+      && (row.pendingAttach === undefined
+        || (row.pendingAttach === true && row.state === 'unknown' && typeof row.workspaceId === 'string'))
       && optionalString(row.pendingTitle)
       && typeof row.cwd === 'string'
       && ['reserved', 'ready', 'unknown', 'archived'].includes(row.state)),

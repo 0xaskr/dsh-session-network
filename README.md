@@ -13,7 +13,7 @@ Provide two transport primitives for independent top-level DSH Sessions. One cre
 
 **Using Codex, Claude or a script?** Go to the [external CLI guide](#external-cli). Use `open` → `send` → `read` for a new conversation, or `search` to find an existing Session ID.
 
-Inside DSH, the bundle registers two tools:
+The DSH plugin and the external CLI work independently. The plugin registers two tools:
 
 | Tool | Purpose |
 |---|---|
@@ -36,7 +36,9 @@ Inside DSH, the bundle registers two tools:
 <a id="use-this-package"></a>
 ## Use this package
 
-Install `dsh-session-network` in the DSH Web profile. Pin the full Git commit so the Web updater can restore this version if a later update fails. In Bash:
+Tested with DSH `0.4.0-rc.1` on Node.js 24. The default Web profile disables `tool-session-control`. To use `session_send`, [enable message delivery](#enable-delivery) after installation. External CLI users can skip this section.
+
+Install `dsh-session-network` in the DSH Web profile. Pin the full commit SHA so you can reinstall the same version later. In Bash:
 
 ```bash
 read -r sha _ < <(git ls-remote --exit-code https://github.com/0xaskr/dsh-session-network.git refs/heads/main)
@@ -47,30 +49,7 @@ DSH adds the package to `dsh.profile.bundles` and loads the `session-network` Ho
 
 The bundle needs `ctx.tools`, `ctx.sessionController`, `ctx.sessionQuery`, `ctx.workingDirectory`, `ctx.workspaceRegistry`, and `ctx.storageDomain`. It has no configuration fields. A composition must provide DSH Session control, Session query, Workspace, and Storage Domain services. The tools are available to top-level Sessions only.
 
-<a id="manual-update"></a>
-### Manually update a GitHub installation
-
-`github:0xaskr/dsh-session-network` is a moving Git selector, but the profile lockfile records the commit that was installed. Re-running the same `add` command therefore keeps the old commit. Install this checkout's helper once, then resolve and pin the desired branch or release tag explicitly:
-
-```bash
-npm install -g .
-dsh-session-network-update --profile web --ref main
-
-# Preview the exact commit and spec without changing the profile.
-dsh-session-network-update --profile web --ref main --dry-run
-
-# Or update to a release tag that exists in GitHub.
-dsh-session-network-update --profile web --ref release-tag
-```
-
-The helper resolves the ref with `git ls-remote`, then runs `dsh plugin --profile web add github:0xaskr/dsh-session-network#<40-char-sha> --save-exact`. It does not modify this repository or require `DSH_LOGIN_URL`. For private repositories use a Git credential helper or SSH; HTTP(S) credentials in `--source` are rejected. Restart the Web Host after the command if the running profile does not recompose the changed bundle automatically.
-
-### Update from the Web Plugins page
-
-The installed dependency must pin a full 40-character SHA in the profile manifest. A lockfile alone is not enough. If you installed from an unpinned GitHub source, branch, or tag, [run the manual updater](#manual-update) once to pin it.
-
-Open **Plugins → GitHub updates**. Enter `main`, a release tag, or a full commit SHA, then choose **Check for update**. The tab reads the commit and `package.json` directly from GitHub and hands the pinned `github:0xaskr/dsh-session-network#<40-char-sha>` spec to DSH's native update dialog; it does not use npm or execute an installer in the browser. The target `package.json` version must be newer than the installed version.
-
+<a id="enable-delivery"></a>
 ### Enable message delivery
 
 For `session_send`, enable the built-in `session_send_message` tool in the Web profile's `cordis.patch.yml`.
@@ -81,6 +60,23 @@ For `session_send`, enable the built-in `session_send_message` tool in the Web p
 ```
 
 Run `dsh --profile web --dump-config` to check that `dsh-session-network` appears once as a bundle and `tool-session-control` is enabled.
+
+<a id="manual-update"></a>
+### Manually update a GitHub installation
+
+`github:0xaskr/dsh-session-network` is a moving Git selector, but the profile lockfile records the commit that was installed. Re-running the same `add` command therefore keeps the old commit. Install this checkout's helper once, then resolve and pin the desired branch or release tag explicitly:
+
+```bash
+npm install -g .
+
+# Preview the commit before updating the Web profile.
+dsh-session-network-update --profile web --ref main --dry-run
+dsh-session-network-update --profile web --ref main
+```
+
+The helper resolves a branch or tag with `git ls-remote` and pins the full commit SHA with `dsh plugin --profile web add … --save-exact`. To install exactly what you previewed, replace `main` in the second command with the returned `commit`. An explicit `--ref` takes precedence over `#ref` in `--source`. If neither is set, the helper uses `main`. Specify each option only once.
+
+The helper does not modify this repository or require `DSH_LOGIN_URL`. Use a Git credential helper or SSH for private repositories. Even in a dry run, `--source` rejects embedded HTTP(S) credentials, SSH passwords and query parameters. Restart the Web Host if it does not reload the updated bundle automatically.
 
 ### Choose the boundary
 
@@ -102,20 +98,23 @@ Supply either an exact `workspace_id` or an absolute `cwd`. Omit both to inherit
 
 | State | Meaning |
 |---|---|
-| `reserved` | The address was persisted before Host creation. |
 | `ready` | The Host confirmed the Session at that address. |
 | `unknown` | The Host outcome was not confirmed. Retry the exact open request to reconcile it. |
 | `archived` | The address is archived and was left untouched. |
 | `unavailable` | A previously confirmed Session can no longer be found. The address is not recreated. Use a new `request_id` for a new endpoint. |
 
+If DSH creates the Session but reports a failed Workspace attachment, retry the same request. The plugin can attach the original Session if it is still unassigned and the original Workspace and directory match. It does not undo a later manual move or detachment.
+
 The same `request_id` with a different placement is rejected. A symlink and its target count as the same directory, even outside a Workspace. A failed creation never receives a replacement Session ID. Opening an endpoint creates no task and sends no initial message.
 
 ### Send an opaque message
 
+Replace `session-example` with the `session_id` returned by `session_open`.
+
 ```json
 {
   "request_id": "worker-a-review-1",
-  "session_id": "session-…",
+  "session_id": "session-example",
   "kind": "review",
   "correlation_id": "case-7",
   "reply_to": "message-0",
@@ -125,22 +124,27 @@ The same `request_id` with a different placement is rejected. A symlink and its 
 
 `kind`, `correlation_id`, and `reply_to` are copied as opaque fields. The body is framed with a versioned `DSH-SESSION-NETWORK` header because the Host message API accepts text. The body remains unchanged after the header, and the plugin does not parse application content.
 
-Each message key is scoped to its sending Session. An exact repeat returns the original result and never creates a second delivery. Reusing the key with different content or a different target is rejected. A sender may create at most 60 tracked message records per minute.
+Each `request_id` is scoped to its sending Session. Reuse it only with the original target, metadata and body. Changing a recorded request raises `SESSION_NETWORK_IDEMPOTENCY_CONFLICT`. Use a new key for a new message.
 
 ### Delivery and failures
 
 | Result | Meaning |
 |---|---|
 | `accepted` | The recipient inbox accepted the message. This says nothing about execution or reply. |
-| `rejected` | The Host refused delivery before inbox insertion, for example because the target is archived, subagent-owned, or held by another writer (`session/writer-held`). |
+| `rejected` | No message was delivered. Check `code` and `retryable` before retrying. |
 | `unknown` | The delivery or its result could not be confirmed. Retry returns this durable result without sending a second copy. |
 
-An exact repeat returns the original result and never sends another copy. Invalid arguments, including a self target, fail before a message record is created.
+Retry a rejection with the same input only when `retryable: true`:
+
+- `UNKNOWN_TOOL`: make `session_send_message` available to the caller. Check [message delivery](#enable-delivery) and Session permissions. An exact retry also works for older records with this code.
+- `SESSION_NETWORK_RATE_LIMIT`: wait for capacity in the rolling 60-second window (60 tracked messages per sender). A rate-limited attempt does not reserve the key.
+
+Other recorded results are final for that key. Repeating the request returns the stored outcome without sending again. This includes archived targets, subagent-owned targets and `session/writer-held`. Invalid arguments fail before a record is created.
 
 <a id="external-cli"></a>
 ## CLI for external agents
 
-The CLI talks directly to a running DSH Web Host. The Host does not need this bundle or extra model tools. Tested with Node.js 24 and DSH `0.4.0-rc.1`. The `read` command requires CLI 3.4.0 or later.
+The CLI talks directly to a running DSH Web Host. The Host does not need this bundle or extra model tools. Tested with Node.js 24 and DSH `0.4.0-rc.1`. All four commands below are included in v1.0.0.
 
 ### Connect once per client environment
 

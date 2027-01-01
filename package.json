@@ -1,9 +1,9 @@
 {
   "name": "dsh-session-network",
-  "version": "3.4.0",
+  "version": "1.0.0",
   "engines": { "dsh": "^0.4.0-rc.1" },
   "scripts": {
-    "test": "node --test index.test.js cli.test.js update.test.js client.test.js",
+    "test": "node --test index.test.js cli.test.js update.test.js",
     "test:host": "node --test index.host-integration.test.js",
     "test:web": "node --test cli.host-integration.test.js"
   },
@@ -16,7 +16,6 @@
   },
   "exports": {
     ".": "./index.js",
-    "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
@@ -24,8 +23,6 @@
     "cli.js",
     "update.js",
     "update.test.js",
-    "client.js",
-    "client.test.js",
     "web-client.js",
     "index.js",
     "ledger.js",
@@ -41,11 +38,6 @@
     "README.zh.md"
   ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
-    "client": {
-      "platform": "web",
-      "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-plugin-manager"]
-    }
+    "bundle": { "patch": "./cordis.patch.yml" }
   }
 }

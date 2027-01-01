@@ -8,7 +8,7 @@
 
 **从 Codex、Claude 或脚本接入？** 请直接看[外部 CLI 接入指南](#external-cli)。新建会话用 `open` → `send` → `read`；要找已有会话的 ID，用 `search`。
 
-在 DSH 内部，插件注册两个工具：
+DSH 插件和外部 CLI 可独立使用。插件在 DSH 内注册两个工具：
 
 | 工具 | 用途 |
 |---|---|
@@ -31,7 +31,9 @@
 <a id="use-this-package"></a>
 ## 使用此包
 
-从 GitHub 将 `dsh-session-network` 安装到 DSH Web 配置中。安装时固定完整提交 SHA，方便 Web 更新失败后恢复原版本。在 Bash 中执行：
+已在 Node.js 24 和 DSH `0.4.0-rc.1` 上验证。Web 配置默认关闭 `tool-session-control`。要使用 `session_send`，请在安装后[启用消息投递](#enable-delivery)。只用外部 CLI 时可跳过本节。
+
+从 GitHub 将 `dsh-session-network` 安装到 DSH Web 配置中。安装时固定完整提交 SHA，方便日后重装同一版本。在 Bash 中执行：
 
 ```bash
 read -r sha _ < <(git ls-remote --exit-code https://github.com/0xaskr/dsh-session-network.git refs/heads/main)
@@ -42,30 +44,7 @@ DSH 会把包名加入 `dsh.profile.bundles`，并通过包内的 [`cordis.patch
 
 该配置包需要 `ctx.tools`、`ctx.sessionController`、`ctx.sessionQuery`、`ctx.workingDirectory`、`ctx.workspaceRegistry` 和 `ctx.storageDomain`。它没有配置字段。组合必须提供 DSH Session 控制、Session 查询、Workspace 和 Storage Domain 服务。工具只允许顶层 Session 使用。
 
-<a id="manual-update"></a>
-### 手动更新 GitHub 安装
-
-`github:0xaskr/dsh-session-network` 是可移动的 Git 选择器，但 profile 的 lockfile 会记录实际安装的提交。重复执行相同的 `add` 命令通常仍会保留旧提交。先从当前 checkout 安装一次更新助手，再显式解析并固定分支或 release tag：
-
-```bash
-npm install -g .
-dsh-session-network-update --profile web --ref main
-
-# 只预览将要使用的提交和 spec，不修改 profile。
-dsh-session-network-update --profile web --ref main --dry-run
-
-# 也可以更新到 GitHub 上已经存在的 release tag。
-dsh-session-network-update --profile web --ref release-tag
-```
-
-该助手用 `git ls-remote` 解析 ref，然后执行 `dsh plugin --profile web add github:0xaskr/dsh-session-network#<40 位 SHA> --save-exact`。它不修改本仓库，也不需要 `DSH_LOGIN_URL`。访问私有仓库请使用 Git 凭据助手或 SSH；`--source` 不接受内嵌凭据的 HTTP(S) 地址。如果运行中的 Web Host 没有自动重新组合变更后的 bundle，请在命令完成后重启 Web Host。
-
-### 在 Web Plugins 页面更新
-
-已安装的依赖必须在 profile 的 `package.json` 中固定到完整的 40 位 SHA，仅由 lockfile 记录提交不够。如果之前使用未固定的 GitHub 源、分支或 tag 安装，先[运行一次手动更新助手](#manual-update)固定提交。
-
-打开 **Plugins → GitHub 更新**。输入 `main`、release tag 或完整 commit SHA，点击 **检查更新**。该页会直接从 GitHub 读取 commit 和 `package.json`，再把固定的 `github:0xaskr/dsh-session-network#<40 位 SHA>` spec 交给 DSH 原生更新对话框；浏览器不会使用 npm，也不会自行执行安装器。目标 `package.json` 的版本必须高于当前安装版本。
-
+<a id="enable-delivery"></a>
 ### 启用消息投递
 
 使用 `session_send` 前，在 Web 配置的 `cordis.patch.yml` 中启用内置工具 `session_send_message`。
@@ -76,6 +55,23 @@ dsh-session-network-update --profile web --ref release-tag
 ```
 
 运行 `dsh --profile web --dump-config`，确认 `dsh-session-network` 只加载一次，且 `tool-session-control` 已启用。
+
+<a id="manual-update"></a>
+### 手动更新 GitHub 安装
+
+`github:0xaskr/dsh-session-network` 是可移动的 Git 选择器，但 profile 的 lockfile 会记录实际安装的提交。重复执行相同的 `add` 命令通常仍会保留旧提交。先从当前 checkout 安装一次更新助手，再显式解析并固定分支或 release tag：
+
+```bash
+npm install -g .
+
+# 先预览提交，再更新 Web 配置。
+dsh-session-network-update --profile web --ref main --dry-run
+dsh-session-network-update --profile web --ref main
+```
+
+更新助手用 `git ls-remote` 解析分支或标签，再通过 `dsh plugin --profile web add … --save-exact` 固定完整提交 SHA。若要安装预览时的确切版本，请将第二条更新命令中的 `main` 换成预览返回的 `commit`。显式指定的 `--ref` 优先于 `--source` 中的 `#ref`，两者均省略时使用 `main`。每个选项只传一次。
+
+更新助手不修改本仓库，也不需要 `DSH_LOGIN_URL`。访问私有仓库请使用 Git 凭据助手或 SSH。`--source` 不接受内嵌的 HTTP(S) 凭据、SSH 密码或查询参数，`--dry-run` 同样会检查。如果 Web Host 没有自动重新加载插件，请在更新完成后重启 Web Host。
 
 ### 边界选择
 
@@ -97,20 +93,23 @@ dsh-session-network-update --profile web --ref release-tag
 
 | 状态 | 含义 |
 |---|---|
-| `reserved` | Host 创建前，地址已经持久化。 |
 | `ready` | Host 已确认该地址对应的 Session。 |
 | `unknown` | Host 结果没有得到确认。使用完全相同的 open 请求重试以核实状态。 |
 | `archived` | 地址已经归档，插件没有改动它。 |
 | `unavailable` | 已确认过的 Session 不再存在，原地址不会重建。需要新端点时请使用新的 `request_id`。 |
 
+若 DSH 已创建会话，但明确报告工作区挂接失败，可用原请求重试。插件仅在会话尚未归属其他工作区、原工作区和目录仍匹配时补挂接，不会撤销日后的手动移动或解除关联。
+
 同一个 `request_id` 配合不同位置会被拒绝。符号链接和它指向的目录视为同一位置，即使目录未登记为 Workspace。创建失败不会换发新的 Session ID。打开端点不会创建任务，也不会发送初始消息。
 
 ### 发送不透明消息
 
+请把 `session-example` 替换成 `session_open` 返回的 `session_id`。
+
 ```json
 {
   "request_id": "worker-a-review-1",
-  "session_id": "session-…",
+  "session_id": "session-example",
   "kind": "review",
   "correlation_id": "case-7",
   "reply_to": "message-0",
@@ -120,22 +119,27 @@ dsh-session-network-update --profile web --ref release-tag
 
 `kind`、`correlation_id` 和 `reply_to` 会作为不透明字段复制。由于 Host 消息 API 只接受文本，消息体会带有版本化的 `DSH-SESSION-NETWORK` 头。头部之后的正文保持原样，插件不会解析应用内容。
 
-每个消息键都限定在发送方 Session 范围内。完全相同的重复调用返回原结果，不会产生第二次投递。相同键配合不同内容或不同目标会被拒绝。每个发送方每分钟最多接纳 60 条持久化消息记录。
+每个 `request_id` 都限定在发送方会话范围内。重试时请保持目标、元数据和正文不变。改动已记录的请求会报 `SESSION_NETWORK_IDEMPOTENCY_CONFLICT`。新消息请使用新编号。
 
 ### 投递和失败
 
 | 结果 | 含义 |
 |---|---|
 | `accepted` | 收件方收件箱已接收消息，不代表收件方已经执行或回复。 |
-| `rejected` | Host 在消息入箱前拒绝投递，例如目标已归档、由 subagent 路由占用或被其他写入者锁定（`session/writer-held`）。 |
+| `rejected` | 消息未投递。重试前请查看 `code` 和 `retryable`。 |
 | `unknown` | 投递或结果无法确认。重试会返回这个持久化结果，不会再次发送副本。 |
 
-完全相同的重复调用返回原结果，不会再次发送副本。包括自发自收在内的无效参数会在创建消息记录之前失败。
+仅当拒绝结果包含 `retryable: true` 时，才可用完全相同的请求再次尝试投递：
+
+- `UNKNOWN_TOOL`：请检查[消息投递配置](#enable-delivery)和会话权限，确保调用方可使用 `session_send_message`。旧版记录了此错误码的请求也可以原样重试。
+- `SESSION_NETWORK_RATE_LIMIT`：每个发送方在任意 60 秒内最多记录 60 条消息。限流拒绝不占用请求编号，有空余配额后可再试。
+
+其他已记录的结果对该编号生效，重复请求只返回原结果，不再次投递。这包括目标已归档、由子代理占用或被其他写入者锁定（`session/writer-held`）等情况。无效参数会在创建记录前被拒绝。
 
 <a id="external-cli"></a>
 ## 外部 Agent 使用 CLI
 
-CLI 直接连接运行中的 DSH Web Host。Host 无需安装本插件，也无需启用额外的模型工具。已在 Node.js 24 和 DSH `0.4.0-rc.1` 上验证。`read` 需要 CLI 3.4.0 或更高版本。
+CLI 直接连接运行中的 DSH Web Host。Host 无需安装本插件，也无需启用额外的模型工具。已在 Node.js 24 和 DSH `0.4.0-rc.1` 上验证。v1.0.0 已包含下方四个命令。
 
 ### 连接 Web Host
 

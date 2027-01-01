@@ -112,14 +112,10 @@ async function resolvePlacement(ctx, caller, args) {
   return directoryPlacement(ctx, currentCwd)
 }
 
-function validateEndpointSession(ctx, observation, record) {
+function validateEndpointHeader(observation, record) {
   const header = observation.header
   if (header.id !== record.sessionId || header.cwd !== record.cwd || header.parentSession || header.origin === 'subagent') {
     throw new Conflict(`Session ${record.sessionId} has a different directory or owner`)
-  }
-  if (record.workspaceId !== undefined
-    && ctx.workspaceRegistry.resolveBySession?.(record.sessionId)?.id !== record.workspaceId) {
-    throw new Conflict(`Session ${record.sessionId} is not attached to workspace ${record.workspaceId}`)
   }
 }
 
@@ -167,7 +163,27 @@ function endpointResult(row, reused = false, warning) {
 }
 
 async function confirmEndpoint(ctx, store, operation, row, observation, reused) {
-  validateEndpointSession(ctx, observation, row)
+  validateEndpointHeader(observation, row)
+  if (row.workspaceId !== undefined) {
+    const registry = ctx.workspaceRegistry
+    let owner = registry.resolveBySession(row.sessionId)
+    // Only repair an explicit creation failure, never a subsequent user move or detach.
+    if (!owner && row.pendingAttach) {
+      const workspace = registry.get(row.workspaceId)
+      if (workspaceDirectory(ctx, workspace) !== row.cwd) {
+        throw new Conflict(`Original workspace ${row.workspaceId} is missing or has moved`)
+      }
+      try {
+        await workspace.attachSession(row.sessionId)
+      } catch (error) {
+        return endpointResult(row, true, String(error?.message ?? error))
+      }
+      owner = registry.resolveBySession(row.sessionId)
+    }
+    if (owner?.id !== row.workspaceId) {
+      throw new Conflict(`Session ${row.sessionId} is not attached to workspace ${row.workspaceId}`)
+    }
+  }
   const current = observation.projections?.values.title
   // Only a pending initial title can trigger a write. Never overwrite a later user rename.
   const naming = row.pendingTitle && !current
@@ -176,6 +192,7 @@ async function confirmEndpoint(ctx, store, operation, row, observation, reused) 
   const ready = await store.save('endpoints', operation, {
     ...row,
     state: 'ready',
+    pendingAttach: undefined,
     pendingTitle: naming.warning ? row.pendingTitle : undefined,
   })
   return { ...endpointResult(ready, reused), ...naming }
@@ -217,7 +234,7 @@ async function openEndpoint(ctx, store, args, exec) {
     }
 
     if (isArchived(ctx.workspaceRegistry, sessionId)) {
-      const archived = await store.save('endpoints', operation, { ...row, state: 'archived' })
+      const archived = await store.save('endpoints', operation, { ...row, state: 'archived', pendingAttach: undefined })
       return endpointResult(archived, true, 'Session is archived and was not recreated.')
     }
 
@@ -229,7 +246,7 @@ async function openEndpoint(ctx, store, args, exec) {
         releaseObservation(prior)
       }
     }
-    if (row.state !== 'reserved' && row.state !== 'unknown') {
+    if (row.pendingAttach || (row.state !== 'reserved' && row.state !== 'unknown')) {
       // Keep the confirmed reservation as a guard against recreating a deleted Session.
       return endpointResult({ ...row, state: 'unavailable' }, true, 'The original endpoint is unavailable. No replacement was created.')
     }
@@ -246,7 +263,11 @@ async function openEndpoint(ctx, store, args, exec) {
       if (!persisted) throw new Error('Host did not confirm Session persistence')
       return await confirmEndpoint(ctx, store, operation, row, persisted, false)
     } catch (error) {
-      const unknown = await store.save('endpoints', operation, { ...row, state: 'unknown' })
+      const attachFailed = row.workspaceId !== undefined && error?.code === 'session/workspace-attach-failed'
+        && error.details?.sessionId === sessionId && error.details.workspaceId === row.workspaceId
+      const unknown = await store.save('endpoints', operation, {
+        ...row, state: 'unknown', pendingAttach: attachFailed || undefined,
+      })
       return endpointResult(unknown, false, String(error?.message ?? error))
     } finally {
       releaseObservation(persisted)
@@ -266,22 +287,32 @@ function envelope(row) {
   return `[DSH-SESSION-NETWORK v1 ${JSON.stringify(header)}]`
 }
 
+// DSH rejects UNKNOWN_TOOL before dispatch. Older installs recorded it as unknown.
+function missingDeliveryTool(row) {
+  return row.code === 'UNKNOWN_TOOL' && row.status !== 'accepted' && !row.messageId
+}
+
 function messageResult(row, reused, warning) {
+  const missing = missingDeliveryTool(row)
   return compact({
     request_id: row.request,
     session_id: row.target,
     status: row.status,
+    retryable: missing || (row.status === 'rejected' && row.code === 'SESSION_NETWORK_RATE_LIMIT') || undefined,
     message_id: row.messageId,
     kind: row.kind,
     correlation_id: row.correlationId,
     reply_to: row.replyTo,
     code: row.code,
     reused,
-    warning,
+    warning: missing
+      ? 'session_send_message is unavailable. Check tool-session-control and Session permissions, then retry the same request.'
+      : warning,
   })
 }
 
 const definiteRejections = new Set([
+  'UNKNOWN_TOOL',
   'SESSION_MESSAGE_SELF',
   'SESSION_MESSAGE_ARCHIVED',
   'SESSION_MESSAGE_SUBAGENT_OWNED',
@@ -305,7 +336,7 @@ async function dispatch(ctx, exec, row, message) {
     })
   } catch (error) {
     const code = error?.info?.code ?? error?.code
-    return { status: 'unknown', code }
+    return { status: code === 'UNKNOWN_TOOL' ? 'rejected' : 'unknown', code }
   }
   for (const context of nested.additionalContexts ?? []) exec.deferContext?.(context)
   if (nested.concluded) exec.concludeTurn?.()
@@ -321,7 +352,7 @@ function recentWindow(table, windows, owner, now) {
   if (!window) {
     window = new Map()
     for (const [key, item] of table.entries()) {
-      if (item.owner === owner && item.time > now - 60_000) window.set(key, item.time)
+      if (item.owner === owner && item.time > now - 60_000 && !missingDeliveryTool(item)) window.set(key, item.time)
     }
     windows.set(owner, window)
   }
@@ -336,7 +367,8 @@ async function unknownMessage(store, key, row, error) {
   const unknown = {
     ...row,
     status: 'unknown',
-    code: error?.code ?? 'SESSION_NETWORK_RESULT_UNKNOWN',
+    // A post-dispatch failure cannot prove the message was never delivered.
+    code: 'SESSION_NETWORK_RESULT_UNKNOWN',
   }
   try {
     const saved = await store.save('messages', key, unknown)
@@ -369,7 +401,7 @@ async function sendMessage(ctx, store, windows, args, exec) {
     if (existing && existing.fingerprint !== fingerprint) {
       throw new Conflict('request_id already used with different message content or target')
     }
-    if (existing) return messageResult(existing, true)
+    if (existing && !missingDeliveryTool(existing)) return messageResult(existing, true)
 
     const row = compact({
       owner,
@@ -379,31 +411,32 @@ async function sendMessage(ctx, store, windows, args, exec) {
       kind,
       correlationId,
       replyTo,
-      time: Date.now(),
       status: 'unknown',
     })
-    try {
-      await store.serialize(async () => {
-        exec.signal.throwIfAborted()
-        const window = recentWindow(table, windows, owner, row.time)
-        if (window.size >= 60) {
-          const error = new Error('Tracked message limit reached for this sender (60 per minute)')
-          error.code = 'SESSION_NETWORK_RATE_LIMIT'
-          throw error
-        }
-        await store.save('messages', key, row)
-        window.set(key, row.time)
-        windows.set(owner, window)
-      })
-    } catch (error) {
-      if (error?.code !== 'SESSION_NETWORK_RATE_LIMIT') throw error
-      return messageResult({ ...row, status: 'rejected', code: error.code }, false, error.message)
+    if (!ctx.tools.get('session_send_message', exec.agent)) {
+      return messageResult({ ...row, status: 'rejected', code: 'UNKNOWN_TOOL' }, false)
+    }
+    const admitted = await store.serialize(async () => {
+      exec.signal.throwIfAborted()
+      row.time = Date.now()
+      const window = recentWindow(table, windows, owner, row.time)
+      if (window.size >= 60) return false
+      await store.save('messages', key, row)
+      window.set(key, row.time)
+      windows.set(owner, window)
+      return true
+    })
+    if (!admitted) {
+      return messageResult({ ...row, status: 'rejected', code: 'SESSION_NETWORK_RATE_LIMIT' }, false,
+        'Tracked message limit reached for this sender (60 per minute). Retry the same request later.')
     }
 
     try {
       const outcome = await dispatch(ctx, exec, row, message)
       try {
         const saved = await store.save('messages', key, { ...row, ...outcome })
+        // A registry change between lookup and dispatch can still remove the tool.
+        if (missingDeliveryTool(saved)) windows.get(owner)?.delete(key)
         return messageResult(saved, false)
       } catch (error) {
         return unknownMessage(store, key, row, error)
