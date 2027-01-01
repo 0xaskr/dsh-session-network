@@ -16,6 +16,7 @@
 ## 目录
 
 - [使用此包](#use-this-package)
+- [手动更新 GitHub 安装](#manual-update)
 - [外部 Agent 使用 CLI](#external-cli)
 - [理解实现](#understand-the-implementation)
 - [进一步探索](#further-exploration)
@@ -37,6 +38,24 @@ dsh plugin --profile web add github:0xaskr/dsh-session-network
 DSH 会把包名加入 `dsh.profile.bundles`，并通过包内的 [`cordis.patch.yml`](cordis.patch.yml) 加载 `session-network` Host 条目。要固定版本，可以在 GitHub 安装源末尾加上 `#<提交 SHA>`。
 
 该配置包需要 `ctx.tools`、`ctx.sessionController`、`ctx.sessionQuery`、`ctx.workingDirectory`、`ctx.workspaceRegistry` 和 `ctx.storageDomain`。它没有配置字段。组合必须提供 DSH Session 控制、Session 查询、Workspace 和 Storage Domain 服务。工具只允许顶层 Session 使用。
+
+<a id="manual-update"></a>
+### 手动更新 GitHub 安装
+
+`github:0xaskr/dsh-session-network` 是可移动的 Git 选择器，但 profile 的 lockfile 会记录实际安装的提交。重复执行相同的 `add` 命令通常仍会保留旧提交。先从当前 checkout 安装一次更新助手，再显式解析并固定分支或 release tag：
+
+```bash
+npm install -g .
+dsh-session-network-update --profile web --ref main
+
+# 只预览将要使用的提交和 spec，不修改 profile。
+dsh-session-network-update --profile web --ref main --dry-run
+
+# 也可以更新到 GitHub 上已经推送的 release tag。
+dsh-session-network-update --profile web --ref v3.1.0
+```
+
+该助手用 `git ls-remote` 解析 ref，然后执行 `dsh plugin --profile web add github:0xaskr/dsh-session-network#<40 位 SHA> --save-exact`。它只修改所选 profile 的 `package.json` 和 lockfile，不修改本仓库，也不需要 `DSH_LOGIN_URL`。如果运行中的 Web Host 没有自动重新组合变更后的 bundle，请在命令完成后重启 Web Host。
 
 ### 启用消息投递
 
@@ -154,6 +173,7 @@ Web 消息记为 `user` 输入。`--from Codex` 只添加 `[From: Codex]` 文本
 |---|---|
 | [`index.js`](index.js) | 工具定义、端点生命周期和消息分发。 |
 | [`cli.js`](cli.js) | 面向外部客户端的 `open`、`send` 和 `search` 命令。 |
+| [`update.js`](update.js) | 解析 Git ref，并将 profile 安装固定到对应提交。 |
 | [`web-client.js`](web-client.js) | DSH Web 认证、RPC 调用和流式搜索。 |
 | [`network-store.js`](network-store.js) | 持久化 StorageDomain 声明和单飞写入。 |
 | [`ledger.js`](ledger.js) | 共享校验、幂等哈希和端点观察辅助函数。 |

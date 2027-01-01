@@ -21,6 +21,7 @@ The bundle registers two tools inside DSH. Codex, Claude and other external clie
 ## Table of Contents
 
 - [Use this package](#use-this-package)
+- [Manually update a GitHub installation](#manual-update)
 - [CLI for external agents](#external-cli)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
@@ -42,6 +43,24 @@ dsh plugin --profile web add github:0xaskr/dsh-session-network
 DSH adds the package to `dsh.profile.bundles` and loads the `session-network` Host entry from [`cordis.patch.yml`](cordis.patch.yml). To pin a revision, append `#<commit-sha>` to the GitHub source.
 
 The bundle needs `ctx.tools`, `ctx.sessionController`, `ctx.sessionQuery`, `ctx.workingDirectory`, `ctx.workspaceRegistry`, and `ctx.storageDomain`. It has no configuration fields. A composition must provide DSH Session control, Session query, Workspace, and Storage Domain services. The tools are available to top-level Sessions only.
+
+<a id="manual-update"></a>
+### Manually update a GitHub installation
+
+`github:0xaskr/dsh-session-network` is a moving Git selector, but the profile lockfile records the commit that was installed. Re-running the same `add` command therefore keeps the old commit. Install this checkout's helper once, then resolve and pin the desired branch or release tag explicitly:
+
+```bash
+npm install -g .
+dsh-session-network-update --profile web --ref main
+
+# Preview the exact commit and spec without changing the profile.
+dsh-session-network-update --profile web --ref main --dry-run
+
+# Or update to a release tag pushed to GitHub.
+dsh-session-network-update --profile web --ref v3.1.0
+```
+
+The helper resolves the ref with `git ls-remote`, then runs `dsh plugin --profile web add github:0xaskr/dsh-session-network#<40-char-sha> --save-exact`. It changes only the selected profile's `package.json` and lockfile; it does not modify this repository or require `DSH_LOGIN_URL`. Restart the Web Host after the command if the running profile does not recompose the changed bundle automatically.
 
 ### Enable message delivery
 
@@ -159,6 +178,7 @@ Search returns `items` with `session_id`, optional `title`, matched `field` and 
 |---|---|
 | [`index.js`](index.js) | Tool definitions, endpoint lifecycle, and message dispatch. |
 | [`cli.js`](cli.js) | External `open`, `send` and `search` commands. |
+| [`update.js`](update.js) | Resolve a Git ref and pin a profile installation to its commit. |
 | [`web-client.js`](web-client.js) | DSH Web authentication, RPC requests and streamed search. |
 | [`network-store.js`](network-store.js) | Durable StorageDomain declaration and single-flight writes. |
 | [`ledger.js`](ledger.js) | Shared validation, idempotency hashing, and passive observation helpers. |
