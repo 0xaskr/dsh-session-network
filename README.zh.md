@@ -51,11 +51,15 @@ dsh-session-network-update --profile web --ref main
 # 只预览将要使用的提交和 spec，不修改 profile。
 dsh-session-network-update --profile web --ref main --dry-run
 
-# 也可以更新到 GitHub 上已经推送的 release tag。
-dsh-session-network-update --profile web --ref v3.1.1
+# 也可以更新到 GitHub 上已经存在的 release tag。
+dsh-session-network-update --profile web --ref release-tag
 ```
 
 该助手用 `git ls-remote` 解析 ref，然后执行 `dsh plugin --profile web add github:0xaskr/dsh-session-network#<40 位 SHA> --save-exact`。它只修改所选 profile 的 `package.json` 和 lockfile，不修改本仓库，也不需要 `DSH_LOGIN_URL`。如果运行中的 Web Host 没有自动重新组合变更后的 bundle，请在命令完成后重启 Web Host。
+
+### 在 Web Plugins 页面更新
+
+安装包含 Client 部分的版本后，打开 **Plugins → GitHub 更新**。输入 `main`、release tag 或完整 commit SHA，点击 **检查更新**。该 Tab 会直接从 GitHub 读取 commit 和 `package.json`，再把固定的 `github:0xaskr/dsh-session-network#<40 位 SHA>` spec 交给 DSH 原生更新对话框；浏览器不会使用 npm，也不会自行执行安装器。目标 `package.json` 的版本必须高于当前安装版本。
 
 ### 启用消息投递
 

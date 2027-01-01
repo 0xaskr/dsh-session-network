@@ -56,11 +56,15 @@ dsh-session-network-update --profile web --ref main
 # Preview the exact commit and spec without changing the profile.
 dsh-session-network-update --profile web --ref main --dry-run
 
-# Or update to a release tag pushed to GitHub.
-dsh-session-network-update --profile web --ref v3.1.1
+# Or update to a release tag that exists in GitHub.
+dsh-session-network-update --profile web --ref release-tag
 ```
 
 The helper resolves the ref with `git ls-remote`, then runs `dsh plugin --profile web add github:0xaskr/dsh-session-network#<40-char-sha> --save-exact`. It changes only the selected profile's `package.json` and lockfile; it does not modify this repository or require `DSH_LOGIN_URL`. Restart the Web Host after the command if the running profile does not recompose the changed bundle automatically.
+
+### Update from the Web Plugins page
+
+After installing a release that includes the Client half, open **Plugins → GitHub updates**. Enter `main`, a release tag, or a full commit SHA, then choose **Check for update**. The tab reads the commit and `package.json` directly from GitHub and hands the pinned `github:0xaskr/dsh-session-network#<40-char-sha>` spec to DSH's native update dialog; it does not use npm or execute an installer in the browser. The target `package.json` version must be newer than the installed version.
 
 ### Enable message delivery
 
