@@ -1,7 +1,7 @@
 /** DSH Web transport. Keep wire names and response formats out of the CLI. */
 import { randomUUID } from 'node:crypto'
 import { on, once } from 'node:events'
-import { nameSession } from './ledger.js'
+import { compact, nameSession } from './ledger.js'
 
 async function login(loginUrl, signal) {
   const url = URL.parse(loginUrl)
@@ -37,9 +37,10 @@ async function search(socket, request, signal) {
       }
       return { items, has_more: value.hasMore, complete: value.complete }
     }
-    if (value.type !== 'matches') throw new Error('Invalid DSH search response')
+    if (value.type !== 'matches' || !Array.isArray(value.items)) throw new Error('Invalid DSH search response')
     for (const { sessionId, title, field, snippet } of value.items) {
-      if (typeof sessionId !== 'string' || !sessionId || typeof field !== 'string' || typeof snippet !== 'string') {
+      if (typeof sessionId !== 'string' || !sessionId || (title != null && typeof title !== 'string')
+        || typeof field !== 'string' || typeof snippet !== 'string') {
         throw new Error('Invalid DSH search match')
       }
       items.push({ session_id: sessionId, title, field, snippet })
@@ -47,7 +48,66 @@ async function search(socket, request, signal) {
   }
 }
 
-export async function runWeb(command, input, loginUrl, timeout = AbortSignal.timeout(35_000)) {
+// History also contains runtime context, model-only replacements and tool traffic.
+// Expose only original conversation text, never the raw event or its stream.
+function conversationMessage(event) {
+  if (event.surfaceOp !== 'append') return
+  const assistant = event.type === 'assistant/message'
+  if (!assistant && event.type !== 'user/message') return
+  const message = assistant ? event.data?.message : event.data
+  if (!Array.isArray(message?.content)) throw new Error('Invalid DSH message')
+  const source = assistant ? undefined : message.source
+  if (!assistant && source?.kind !== 'user' && source?.kind !== 'agent-message') return
+  const text = message.content.filter(block => block.type === 'text' && typeof block.text === 'string')
+    .map(block => block.text).join('')
+  if (!text) return
+  return compact({
+    seq: event.seq,
+    role: assistant ? 'assistant' : 'user',
+    text,
+    request_id: source?.kind === 'user' && typeof source.rpcId === 'string' ? source.rpcId : undefined,
+    sender_session_id: source?.kind === 'agent-message' && typeof source.senderSessionId === 'string' ? source.senderSessionId : undefined,
+  })
+}
+
+export async function readSession(rpc, { session_id: sessionId, limit, before, after = -1, wait_ms: waitMs }) {
+  const request = { address: { kind: 'session', sessionId }, maxMessages: limit, beforeSeq: before }
+  let reason
+  if (waitMs !== undefined) {
+    const wait = await rpc('session/wait', { sessionId, timeoutMs: waitMs, afterSeq: after, maxMessages: 1 })
+    if (!['idle', 'timeout', 'input-required'].includes(wait?.reason)
+      || !Number.isSafeInteger(wait.state?.cursor) || wait.state.cursor < -1) {
+      throw new Error('Invalid DSH wait response')
+    }
+    reason = wait.reason
+    // Avoid mixing a later turn with the state observed by wait.
+    request.throughSeq = wait.state.cursor
+  }
+  const { records, cursor, hasMore } = await rpc('session/events', request)
+  if (!Array.isArray(records) || !Number.isSafeInteger(cursor) || cursor < -1
+    || (request.throughSeq !== undefined && cursor !== request.throughSeq)
+    || typeof hasMore !== 'boolean' || (hasMore && !records.length)) {
+    throw new Error('Invalid DSH history page')
+  }
+  const messages = []
+  let previous = -1
+  for (const { type, event } of records) {
+    if (type !== 'event' || !Number.isSafeInteger(event?.seq) || event.seq <= previous
+      || event.seq > cursor || (before !== undefined && event.seq >= before)) {
+      throw new Error('Invalid DSH history record')
+    }
+    previous = event.seq
+    if (event.seq <= after) continue
+    const message = conversationMessage(event)
+    if (message) messages.push(message)
+  }
+  // A page can contain only filtered events. Advance by the raw cut, not by visible text.
+  const first = records[0]?.event.seq
+  const older = hasMore && first > after + 1
+  return compact({ session_id: sessionId, cursor, reason, messages, has_more: older, next_before: older ? first : undefined })
+}
+
+export async function runWeb(command, input, loginUrl, timeout = AbortSignal.timeout(35_000 + (input.wait_ms ?? 0))) {
   const { base, cookie } = await login(loginUrl, timeout)
   // Closing this socket releases the API peer issued by /connect, including for unary calls.
   const socket = new WebSocket(new URL('api/remote.mux', base), { headers: { cookie } })
@@ -94,6 +154,7 @@ export async function runWeb(command, input, loginUrl, timeout = AbortSignal.tim
         if (accepted !== true) throw new Error('DSH did not confirm prompt admission')
         return { request_id: input.request_id, accepted }
       }
+      case 'read': return await readSession(rpc, input)
       case 'search': return await search(socket, input, signal)
       default: throw new Error('Unknown command')
     }

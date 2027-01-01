@@ -6,7 +6,9 @@
 
 为相互独立的顶层 DSH 会话提供两个基础工具。一个创建持久化会话端点，另一个向确切的 Session ID 发送不透明文本消息。配置包负责端点位置、消息封装、幂等、持久化和即时投递结果。消息如何解释、任务如何编排、如何路由和回复由调用方负责。
 
-该配置包在 DSH 内注册两个工具。Codex、Claude 等外部客户端可以[通过 CLI 创建会话、发送消息和搜索历史](#external-cli)。
+**从 Codex、Claude 或脚本接入？** 请直接看[外部 CLI 接入指南](#external-cli)。新建会话用 `open` → `send` → `read`；要找已有会话的 ID，用 `search`。
+
+在 DSH 内部，插件注册两个工具：
 
 | 工具 | 用途 |
 |---|---|
@@ -133,11 +135,13 @@ dsh-session-network-update --profile web --ref release-tag
 <a id="external-cli"></a>
 ## 外部 Agent 使用 CLI
 
-Codex、Claude 和脚本可以用 `dsh-session-network` 连接运行中的 DSH Web Host。CLI 直接使用内置 Web API 和侧边栏搜索索引，无需在 Host 安装本插件或启用额外工具。已在 Node.js 24 和 DSH `0.4.0-rc.1` 上验证。
+CLI 直接连接运行中的 DSH Web Host。Host 无需安装本插件，也无需启用额外的模型工具。已在 Node.js 24 和 DSH `0.4.0-rc.1` 上验证。`read` 需要 CLI 3.4.0 或更高版本。
 
 ### 连接 Web Host
 
-在仓库根目录运行 `npm install -g .` 安装命令，也可直接用 `node /path/to/dsh-session-network/cli.js` 代替命令名。运行 `dsh --profile web --no-open` 或使用已有 Host。在 Bash 中执行以下命令，看到提示后，粘贴启动时 `dsh web:` 后面的完整登录 URL，输入时不会回显。
+在仓库根目录运行 `npm install -g .`，再运行 `dsh-session-network --help`，确认有下方四个命令。免安装时，将示例中的 `dsh-session-network` 替换为 `node /绝对路径/dsh-session-network/cli.js`。
+
+使用已有 Host，或通过 `dsh --profile web --no-open` 启动。运行 CLI 的进程需要环境变量 `DSH_LOGIN_URL`，值是启动时 `dsh web:` 后的**完整登录 URL**，包含 `?token=…`。仅有浏览器地址无法登录。在 Bash 中用以下方式输入，内容不会回显：
 
 ```bash
 read -rsp 'DSH Web URL > ' DSH_LOGIN_URL
@@ -145,29 +149,62 @@ printf '\n'
 export DSH_LOGIN_URL
 ```
 
-**只向可信客户端提供该环境变量。** 默认登录 URL 含有 owner 令牌，请勿写入提示词、日志或命令历史。Host 重启后需更新地址，使用完毕可运行 `unset DSH_LOGIN_URL`。
+默认登录 URL 授予 owner 权限。只通过环境变量提供给可信客户端，勿写入提示词、命令行参数、日志或命令历史。Host 重启后需更新地址，用完后运行 `unset DSH_LOGIN_URL`。
 
-### 创建会话、发送消息和搜索
+### 发送一条消息并读回回复
+
+以下 Bash 脚本需要 `jq`，且 Host 已配置可用模型。请在 Host 能访问的目录中运行。脚本在**发送之前**记录游标，避免把旧回复当成本次结果。
 
 ```bash
-# 在当前目录创建空白会话，用 jq 取出 ID。
-sid=$(dsh-session-network open --cwd "$PWD" --title '代码审阅' | jq -er .session_id)
-dsh-session-network send "$sid" '请审查当前代码差异。' --from Codex
-printf '%s\n' '请总结测试结果。' | dsh-session-network send "$sid" --mode queue
-dsh-session-network search '测试结果'
+set -euo pipefail
+sid=$(dsh-session-network open --cwd "$PWD" --title 'CLI 互测' | jq -er '.session_id')
+cursor=$(dsh-session-network read "$sid" | jq -er '.cursor')
+printf '%s' '请只回复 PONG。' | dsh-session-network send "$sid" --from Codex --request-id ping-1
+page=$(dsh-session-network read "$sid" --after "$cursor" --wait-ms 30000)
+jq '{session_id, reason, cursor, has_more, replies: [.messages[] | select(.role == "assistant") | .text]}' <<<"$page"
 ```
 
-每条命令向标准输出写入一个 JSON 对象。失败时向标准错误输出原因并返回非零退出码。运行 `dsh-session-network --help` 查看选项。
+`send` 返回 `{"request_id":"ping-1","accepted":true}` 只表示 Host 已接收输入。用 `read` 读取实际回复。下面是 `jq` 筛选前的**原始返回示例**：
 
-| 命令 | 行为 |
-|---|---|
-| `open` | 每次新建空白会话，默认使用当前目录。可指定 `--cwd PATH` 或 `--workspace-id ID`。用 `--title TITLE` 命名，默认用 `Session` 加会话 ID 的末八位。保存返回的 `session_id`。 |
-| `send SESSION_ID [MESSAGE]` | 使用 `open`、`search` 或插件 `session_open` 返回的已有 ID。省略正文时读取标准输入。默认 `steer` 在下一个输入点插话，`--mode queue` 排到下一轮。两种模式都会唤醒空闲会话。 |
-| `search QUERY` | 跨工作区搜索 Web 侧边栏可见的会话。默认排除已归档会话，`--archived include` 包含归档，`--archived only` 只查归档。使用 `--expanded` 扩大结果范围。 |
+```json
+{
+  "session_id": "session-example",
+  "cursor": 18,
+  "reason": "idle",
+  "messages": [
+    {"seq": 9, "role": "user", "text": "[From: Codex] 请只回复 PONG。", "request_id": "ping-1"},
+    {"seq": 15, "role": "assistant", "text": "PONG"}
+  ],
+  "has_more": false
+}
+```
 
-Web 消息记为 `user` 输入。`--from Codex` 只添加 `[From: Codex]` 文本前缀，无法验证身份。Host 接收后，`send` 返回 `request_id` 和 `accepted`，不等待回复。每条新消息自动生成 ID。只在同一会话重试原消息时复用 `--request-id ID`，DSH 会忽略同一 ID 下改动后的正文。
+### 命令速查
 
-搜索结果的 `items` 包含 `session_id`、可选标题 `title`、命中字段 `field` 和摘录 `snippet`。`has_more` 表示还有更多匹配，`complete` 表示索引是否覆盖全部历史。`complete` 为假时，空结果也可能是索引尚未覆盖相关内容。
+```text
+dsh-session-network open [--cwd PATH | --workspace-id ID] [--title TITLE]
+dsh-session-network send SESSION_ID [MESSAGE] [--mode steer|queue] [--from LABEL] [--request-id ID]
+dsh-session-network read SESSION_ID [--limit N] [--before SEQ] [--after SEQ] [--wait-ms MS]
+dsh-session-network search QUERY [--expanded] [--archived exclude|include|only]
+```
+
+第三方程序启动子进程时，建议用参数数组传参。每个选项只传一次。先检查退出码：成功时标准输出是一个 JSON 对象，失败时退出码非零，错误写入标准错误。
+
+| 命令 | 何时使用 | 返回值和重试规则 |
+|---|---|---|
+| `open` | 在当前目录、Host 上的指定目录或指定工作区中创建空白会话。默认标题为 `Session` 加会话 ID 的末八位。 | 保存 `session_id`。每次调用都会新建会话。若返回 `warning` 而非 `title`，说明命名未确认，继续使用已有 ID。 |
+| `send` | 已知目标 ID 时发送消息。省略 `MESSAGE` 时从标准输入读取。默认 `steer` 在下一个输入点插话，`queue` 排到下一轮，两者都会唤醒空闲会话。 | `accepted` 只表示输入已被接收。仅在同一会话重试原消息时复用 `--request-id`。DSH 会忽略已接收编号下改动后的正文。 |
+| `read` | 已知 ID，需要获取实际消息，即使事先不知道对方会回复什么。读取不会唤醒会话。 | `messages` 按时间正序返回文本。Web 输入可包含 `request_id`，会话来信可包含 `sender_session_id`。不输出工具调用及结果、推理、附件和系统上下文。 |
+| `search` | 只知道关键词或标题，需要找到 ID。例如运行 `dsh-session-network search 'CLI 互测'`，发送前先确认目标。 | `items` 包含 `session_id`、可选的 `title`、命中字段 `field` 和摘录 `snippet`。获取对话请用 ID 调用 `read`。`--expanded` 扩大结果范围。默认排除已归档会话。若 `complete` 为假，空结果不能证明没有匹配。 |
+
+CLI 发出的提示记为 `user` 输入。`--from Codex` 只添加文本前缀，不验证身份。省略请求编号时 CLI 自动生成新编号。需要可靠重试时，在发送前自行生成并保存编号。会话 ID、请求编号和发送方标签应符合 `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`。
+
+### 等待、翻页与重试
+
+- `read` 默认直接读历史。指定 `--wait-ms`（1–120000）时，返回值才包含 `reason`：`idle`（空闲）、`input-required`（需要输入）或 `timeout`（超时）。空闲不保证有新回复，仍需检查 `messages`。请求编号只标识输入，不直接关联某条助手回复。需要逐条核对时，建议使用独立会话，每次只发一个请求。
+- 收到 `timeout` 时，先处理已返回的消息，再从保存的游标**继续读取**，不要重发。遇到 `input-required` 时，查看该会话中待回答的问题或审批。等待超时不会取消当前任务。
+- `--limit` 是 Host 过滤前的消息条数上限（默认 50，范围 1–200）。即使 `messages` 为空，`has_more` 也可能为真。将 `next_before` 传给 `--before`，保持原 `--after` 不变，去掉 `--wait-ms`，逐页向前读取。两个序号边界都不包含在结果中。将每个旧页放到已读消息之前，直到 `has_more` 为假。
+- 每个会话分别保存**第一页**的 `cursor`，下次增量读取时传给 `--after`。若游标为 `-1`，省略 `--after`。CLI 通过 Web 读取，无需安装独立的本地 `dsh-session-reader` 技能。
 
 <a id="understand-the-implementation"></a>
 ## 理解实现
@@ -184,7 +221,7 @@ Web 消息记为 `user` 输入。`--from Codex` 只添加 `[From: Codex]` 文本
 | 文件 | 职责 |
 |---|---|
 | [`index.js`](index.js) | 工具定义、端点生命周期和消息分发。 |
-| [`cli.js`](cli.js) | 面向外部客户端的 `open`、`send` 和 `search` 命令。 |
+| [`cli.js`](cli.js) | 面向外部客户端的 `open`、`send`、`read` 和 `search` 命令。 |
 | [`update.js`](update.js) | 解析 Git ref，并将 profile 安装固定到对应提交。 |
 | [`web-client.js`](web-client.js) | DSH Web 认证、RPC 调用和流式搜索。 |
 | [`network-store.js`](network-store.js) | 持久化 StorageDomain 声明和单飞写入。 |
@@ -256,6 +293,6 @@ git diff --check
 
 Host 集成夹具会禁用 `sdk-app-startup` 和 `sdk-jsonrpc-server`，因为受管测试运行器把子进程 stdin 呈现为已结束的流。夹具自行管理 `appExit`，仍会验证 Host 重启后的端点和消息持久化。
 
-CLI 测试使用临时主目录，在本机回环地址的随机端口启动独立 Web Host，并禁用模型服务。
+CLI 测试使用临时主目录，在本机回环地址的随机端口启动独立 Web Host，使用本地模拟模型生成测试回复，不使用外部模型凭据。
 
 </details>

@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-network",
-  "version": "3.3.0",
+  "version": "3.4.0",
   "engines": { "dsh": "^0.4.0-rc.1" },
   "scripts": {
     "test": "node --test index.test.js cli.test.js update.test.js client.test.js",
@@ -9,7 +9,7 @@
   },
   "private": true,
   "type": "module",
-  "description": "DSH Session tools and a CLI for opening Sessions, sending messages and searching Session history.",
+  "description": "DSH Session tools and a CLI for opening Sessions, sending messages, reading replies and searching Session history.",
   "bin": {
     "dsh-session-network": "./cli.js",
     "dsh-session-network-update": "./update.js"

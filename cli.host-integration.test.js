@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -12,16 +13,37 @@ import { promisify } from 'node:util'
 const execute = promisify(execFile)
 const cli = fileURLToPath(new URL('./cli.js', import.meta.url))
 
-test('open, send and search against a Web Host without extra plugins', { timeout: 60_000 }, async t => {
+test('open, send, read and search against an isolated Web Host', { timeout: 60_000 }, async t => {
+  // Exercise a real assistant turn without accessing any external provider.
+  const model = createServer((req, res) => {
+    req.resume()
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    for (const delta of [{ role: 'assistant', content: '收到测试消息。' }, {}]) {
+      const chunk = {
+        id: 'chatcmpl-test', object: 'chat.completion.chunk', created: 1750000000, model: 'fixture',
+        choices: [{ index: 0, delta, finish_reason: delta.content ? null : 'stop' }],
+      }
+      res.write(`data: ${JSON.stringify(chunk)}\n\n`)
+    }
+    res.end('data: [DONE]\n\n')
+  })
+  model.listen(0, '127.0.0.1')
+  await once(model, 'listening')
+  t.after(() => model.close())
   const root = await mkdtemp(join(tmpdir(), 'dsh-session-network-web-'))
   const env = {
     PATH: process.env.PATH, HOME: root, DSH_HOME: join(root, '.dsh'),
     DSH_TELEMETRY_DISABLED: '1', DSH_PRIMARY_RUNTIME: '', NO_COLOR: '1',
+    DSH_FIXTURE_KEY: 'fixture', NO_PROXY: '127.0.0.1,localhost',
   }
   const rows = [
-    ...['hmr', 'llm-deepseek', 'llm-deepseek-account', 'llm-pi-ai',
+    ...['hmr', 'llm-deepseek', 'llm-deepseek-account', 'session-title-llm',
       'desktop-product-telemetry', 'product-analytics'].map(id => ({ id, disabled: true })),
-    { id: 'agent-default-model', config: { provider: 'fixture', model: 'default' } },
+    { id: 'llm-pi-ai', config: { providers: { 'test-local': {
+      api: 'openai-completions', baseURL: `http://127.0.0.1:${model.address().port}/v1`, apiKeyEnv: 'DSH_FIXTURE_KEY',
+      models: [{ id: 'fixture', name: 'fixture', contextWindow: 200000, reasoningEfforts: false }],
+    } } } },
+    { id: 'agent-default-model', config: { provider: 'test-local', model: 'fixture' } },
   ]
   const patch = join(root, 'test.yml')
   await writeFile(patch, JSON.stringify(rows))
@@ -56,10 +78,26 @@ test('open, send and search against a Web Host without extra plugins', { timeout
   const { session_id: target, title } = await run('open', '--cwd', root, '--title', '命令行会话')
   assert.ok(target)
   assert.equal(title, '命令行会话')
+  const blank = await run('read', target)
+  assert.deepEqual(blank.messages, [])
   const keyword = '外部搜索测试'
   const sent = await run('send', target, keyword, '--from', 'Codex', '--request-id', 'first')
   assert.deepEqual(sent, { request_id: 'first', accepted: true })
   assert.deepEqual(await run('send', target, keyword, '--from', 'Codex', '--request-id', 'first'), sent)
+  const page = await run('read', target, '--after', String(blank.cursor), '--wait-ms', '5000')
+  assert.equal(page.reason, 'idle')
+  assert.equal(page.session_id, target)
+  assert.deepEqual(page.messages.map(m => [m.role, m.text]), [
+    ['user', `[From: Codex] ${keyword}`], ['assistant', '收到测试消息。'],
+  ])
+  assert.equal(page.messages[0].request_id, sent.request_id)
+  const latest = await run('read', target, '--limit', '1')
+  assert.deepEqual(latest.messages, page.messages.slice(-1))
+  assert.equal(latest.has_more, true)
+  const older = await run('read', target, '--before', String(latest.next_before))
+  assert.deepEqual(older.messages, page.messages.slice(0, 1))
+  assert.deepEqual((await run('read', target, '--after', String(page.cursor))).messages, [])
+  await assert.rejects(run('read', 'session-missing'), /not found/i)
   let search
   for (let i = 0; i < 20; i++) {
     search = await run('search', keyword)

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Session network",
-    "description": "Open durable top-level DSH Sessions and send idempotent text messages. External agents can open Sessions, send messages and search history through the CLI."
+    "description": "Open durable top-level DSH Sessions and send idempotent text messages. External agents can open Sessions, send messages, read replies and search history through the CLI."
   }
 }

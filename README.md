@@ -1,5 +1,5 @@
 ---
-description: "DSH Session tools and a CLI for opening Sessions, sending messages and searching Session history."
+description: "DSH Session tools and a CLI for opening Sessions, sending messages, reading replies and searching Session history."
 kind: "package-bundle"
 ---
 
@@ -11,7 +11,9 @@ English | [中文](README.zh.md)
 
 Provide two transport primitives for independent top-level DSH Sessions. One creates a durable Session endpoint. The other sends an opaque text message to an exact Session ID. The bundle handles endpoint placement, message framing, idempotency, persistence, and the immediate send outcome. Message interpretation, task orchestration, routing, and replies remain with the caller.
 
-The bundle registers two tools inside DSH. Codex, Claude and other external clients can [use the CLI](#external-cli) to open Sessions, send messages and search Session history.
+**Using Codex, Claude or a script?** Go to the [external CLI guide](#external-cli). Use `open` → `send` → `read` for a new conversation, or `search` to find an existing Session ID.
+
+Inside DSH, the bundle registers two tools:
 
 | Tool | Purpose |
 |---|---|
@@ -138,11 +140,13 @@ An exact repeat returns the original result and never sends another copy. Invali
 <a id="external-cli"></a>
 ## CLI for external agents
 
-Codex, Claude and scripts can use `dsh-session-network` with a running DSH Web Host. The CLI uses the built-in Web API and sidebar search index. It works without installing the Host bundle or enabling extra tools. Tested with Node.js 24 and DSH `0.4.0-rc.1`.
+The CLI talks directly to a running DSH Web Host. The Host does not need this bundle or extra model tools. Tested with Node.js 24 and DSH `0.4.0-rc.1`. The `read` command requires CLI 3.4.0 or later.
 
-### Connect
+### Connect once per client environment
 
-From the repository root, run `npm install -g .` or use `node /path/to/dsh-session-network/cli.js` in place of the command. Start `dsh --profile web --no-open` or use an existing Host. In Bash, paste the full login URL printed after `dsh web:` at the hidden prompt.
+From the repository root, run `npm install -g .` and check `dsh-session-network --help` for the four commands below. To run without installing, replace `dsh-session-network` with `node /absolute/path/to/dsh-session-network/cli.js`.
+
+Use the existing Host or start one with `dsh --profile web --no-open`. Set `DSH_LOGIN_URL` in the environment of the process running the CLI. Use the **full login URL** printed after `dsh web:`, including `?token=…`. A browser address without the token will not work. In Bash, enter it at this hidden prompt:
 
 ```bash
 read -rsp 'DSH Web URL > ' DSH_LOGIN_URL
@@ -150,29 +154,62 @@ printf '\n'
 export DSH_LOGIN_URL
 ```
 
-**Give this environment variable only to trusted clients.** The default login URL contains an owner token. Keep it out of prompts, logs and shell history. Refresh it when the Host restarts and run `unset DSH_LOGIN_URL` when finished.
+The default URL grants owner access. Pass it only to trusted clients through their environment. Keep it out of prompts, command arguments, logs and shell history. Refresh it after a Host restart and run `unset DSH_LOGIN_URL` when finished.
 
-### Open, send and search
+### Send a prompt and read the reply
+
+This Bash script uses `jq` and a Host with a configured model. Run it in a directory the Host can access. It saves the cursor **before** sending so earlier replies cannot be mistaken for new ones.
 
 ```bash
-# Open a blank Session in this directory and capture its ID with jq.
-sid=$(dsh-session-network open --cwd "$PWD" --title 'Diff review' | jq -er .session_id)
-dsh-session-network send "$sid" 'Review the current diff.' --from Codex
-printf '%s\n' 'Summarize the test results.' | dsh-session-network send "$sid" --mode queue
-dsh-session-network search 'test results'
+set -euo pipefail
+sid=$(dsh-session-network open --cwd "$PWD" --title 'CLI ping' | jq -er '.session_id')
+cursor=$(dsh-session-network read "$sid" | jq -er '.cursor')
+printf '%s' 'Reply only with PONG.' | dsh-session-network send "$sid" --from Codex --request-id ping-1
+page=$(dsh-session-network read "$sid" --after "$cursor" --wait-ms 30000)
+jq '{session_id, reason, cursor, has_more, replies: [.messages[] | select(.role == "assistant") | .text]}' <<<"$page"
 ```
 
-Each command writes one JSON object to stdout. Errors go to stderr and exit nonzero. Run `dsh-session-network --help` for options.
+`send` returns `{"request_id":"ping-1","accepted":true}` when the Host accepts the input. The reply comes from `read`. Here is an example of the **raw** page before the `jq` filter:
 
-| Command | Behavior |
-|---|---|
-| `open` | Create a new blank Session in the current directory or specify `--cwd PATH` or `--workspace-id ID`. Use `--title TITLE` to override the default `Session` plus the last eight characters of the ID. Save the returned `session_id`. |
-| `send SESSION_ID [MESSAGE]` | Use an existing ID from `open`, `search` or the plugin's `session_open`. Omit the message to read stdin. The default `steer` inserts at the next input boundary. `--mode queue` waits for the next turn. Both wake an idle Session. |
-| `search QUERY` | Search across workspaces visible in the Web sidebar. The default excludes archived Sessions. Use `--archived include` or `--archived only` to change the scope and `--expanded` for a larger result window. |
+```json
+{
+  "session_id": "session-example",
+  "cursor": 18,
+  "reason": "idle",
+  "messages": [
+    {"seq": 9, "role": "user", "text": "[From: Codex] Reply only with PONG.", "request_id": "ping-1"},
+    {"seq": 15, "role": "assistant", "text": "PONG"}
+  ],
+  "has_more": false
+}
+```
 
-Web prompts are recorded as `user` input. `--from Codex` adds the text label `[From: Codex]` without authenticating the sender. A send returns `request_id` and `accepted` as soon as the Host accepts the prompt. It does not wait for a reply. Each send generates a new ID. Use `--request-id ID` for an identical retry in the same Session. DSH ignores changes to the text under an already accepted ID.
+### Command reference
 
-Search returns `items` with `session_id`, optional `title`, matched `field` and `snippet`. Check `has_more` for more matches and `complete` for index coverage. When `complete` is false, an empty result is inconclusive.
+```text
+dsh-session-network open [--cwd PATH | --workspace-id ID] [--title TITLE]
+dsh-session-network send SESSION_ID [MESSAGE] [--mode steer|queue] [--from LABEL] [--request-id ID]
+dsh-session-network read SESSION_ID [--limit N] [--before SEQ] [--after SEQ] [--wait-ms MS]
+dsh-session-network search QUERY [--expanded] [--archived exclude|include|only]
+```
+
+Pass arguments as an array when spawning a subprocess. Check the exit code before parsing stdout: each successful operation returns one JSON object; errors go to stderr with a nonzero exit code. Specify each option at most once.
+
+| Command | When to use it | Result and retry behavior |
+|---|---|---|
+| `open` | Create a blank Session in the current directory, a directory on the Host or an exact Workspace ID. The default title is `Session` plus the last eight ID characters. | Save `session_id`. Each call creates a new Session. A `warning` instead of `title` means naming failed; keep the ID. |
+| `send` | Send to an exact ID. Omit `MESSAGE` to read stdin. `steer` (default) inserts at the next input boundary; `queue` waits for the next turn. Both wake an idle Session. | `accepted` confirms admission only. Reuse the same `--request-id` only for an identical retry in the same Session. DSH ignores changed text under an accepted ID. |
+| `read` | You know the ID and want the actual messages, even if you cannot predict the reply. Reading does not wake the Session. | `messages` contains chronological text. Web inputs can include `request_id`; peer messages can include `sender_session_id`. Tool traffic, reasoning, attachments and system context are omitted. |
+| `search` | You know a keyword or title but need the ID. For example, run `dsh-session-network search 'CLI ping'` and verify the match before sending. | `items` contains `session_id`, optional `title`, `field` and `snippet`. Use the ID with `read` for the conversation. `--expanded` widens the result window. Archived Sessions are excluded by default. If `complete` is false, an empty result is inconclusive. |
+
+The CLI records prompts as `user` input. `--from Codex` adds a text prefix, not authenticated identity. The CLI generates a new request ID if omitted. For recoverable sends, choose and save an ID before sending. IDs and sender labels must match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`.
+
+### Waiting, paging and retries
+
+- `read` returns immediately unless you set `--wait-ms` (1–120000). Only a waiting read returns `reason`: `idle`, `input-required` or `timeout`. Check `messages` even when idle. A prompt ID identifies the input, not a specific assistant reply. For unambiguous tests, use a dedicated Session and send one prompt at a time.
+- On `timeout`, process the messages already returned and **read again** from the saved cursor. Do not resend the prompt. On `input-required`, check the Session for the pending question or approval. Waiting does not cancel the turn.
+- `--limit` is the Host message budget before filtering (default 50, range 1–200). Even an empty page can have `has_more: true`. Fetch older pages with `--before NEXT_BEFORE` using `next_before` and the original `--after`, without `--wait-ms`. Both sequence bounds are exclusive. Prepend each older page until `has_more` is false.
+- Save the **first page's** `cursor` per Session for the next `--after`. If the cursor is `-1`, omit `--after`. The CLI uses Web access; it does not require the separate local `dsh-session-reader` skill.
 
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
@@ -189,7 +226,7 @@ Search returns `items` with `session_id`, optional `title`, matched `field` and 
 | File | Role |
 |---|---|
 | [`index.js`](index.js) | Tool definitions, endpoint lifecycle, and message dispatch. |
-| [`cli.js`](cli.js) | External `open`, `send` and `search` commands. |
+| [`cli.js`](cli.js) | External `open`, `send`, `read` and `search` commands. |
 | [`update.js`](update.js) | Resolve a Git ref and pin a profile installation to its commit. |
 | [`web-client.js`](web-client.js) | DSH Web authentication, RPC requests and streamed search. |
 | [`network-store.js`](network-store.js) | Durable StorageDomain declaration and single-flight writes. |
@@ -261,6 +298,6 @@ git diff --check
 
 The Host integration fixture disables `sdk-app-startup` and `sdk-jsonrpc-server` because the managed test runner presents child stdin as an already-ending stream. The fixture owns `appExit` and still verifies endpoint and message persistence across a Host restart.
 
-The CLI test starts a separate Web Host on a random loopback port with a temporary home and model providers disabled.
+The CLI test starts a separate Web Host on a random loopback port with a temporary home and a local model fixture. No external model credentials are used.
 
 </details>
