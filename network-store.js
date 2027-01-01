@@ -27,6 +27,7 @@ const spec = {
     endpoints: table(row => typeof row.sessionId === 'string'
       && (row.workspaceId === undefined || typeof row.workspaceId === 'string')
       && optionalString(row.workspace)
+      && optionalString(row.pendingTitle)
       && typeof row.cwd === 'string'
       && ['reserved', 'ready', 'unknown', 'archived'].includes(row.state)),
     messages: table(row => typeof row.target === 'string'

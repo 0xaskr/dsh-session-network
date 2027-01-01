@@ -134,6 +134,10 @@ function fixture(t) {
     sessions: { flush: t.mock.fn(async () => true) },
     sessionController: {
       create,
+      rename: t.mock.fn(async ({ sessionId, title }) => {
+        sessions.get(sessionId).projections.values.title = title
+        return { title, seq: 0 }
+      }),
     },
     sessionQuery: {
       observeSession: async (id, options) => {
@@ -201,6 +205,34 @@ test('opens one stable blank endpoint without creating a task or message', async
   })
   assert.equal(f.sessions.get(first.session_id).events.length, 0)
   assert.equal(f.observationDisposals, 2)
+})
+
+test('open names a new Session once and respects a later manual rename', async t => {
+  const f = fixture(t)
+  const open = title => f.tool('session_open').execute({ request_id: 'worker-a', title }, f.exec)
+  const peer = await open('  随机数测试 · A  ')
+  assert.equal(peer.title, '随机数测试 · A')
+  const session = f.sessions.get(peer.session_id)
+  assert.equal(session.projections.values.title, peer.title)
+  session.projections.values.title = '手动改名'
+  assert.equal((await open('重试')).title, '手动改名')
+  assert.equal(f.ctx.sessionController.rename.mock.callCount(), 1)
+  assert.equal(f.create.mock.callCount(), 1)
+  assert.equal(f.sendCount, 0)
+})
+
+test('rename failure preserves the endpoint and retries the original title', async t => {
+  const f = fixture(t)
+  f.ctx.sessionController.rename.mock.mockImplementationOnce(async () => { throw new Error('offline') })
+  const peer = await f.tool('session_open').execute({ request_id: 'peer-open', title: '验证端' }, f.exec)
+  assert.equal(peer.state, 'ready')
+  assert.match(peer.warning, /offline/)
+  assert.equal(peer.title, undefined)
+  const retry = await openPeer(f)
+  assert.equal(retry.session_id, peer.session_id)
+  assert.equal(retry.title, '验证端')
+  assert.equal(retry.warning, undefined)
+  assert.equal(f.create.mock.callCount(), 1)
 })
 
 test('blank placement fields inherit the Workspace or leave the other selector intact', async t => {

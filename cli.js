@@ -8,7 +8,7 @@ import { runWeb } from './web-client.js'
 
 const usage = `dsh-session-network <command>  (requires DSH_LOGIN_URL from the running DSH Web Host)
 
-  open [--cwd PATH | --workspace-id ID]
+  open [--cwd PATH | --workspace-id ID] [--title TITLE]
   send SESSION_ID [MESSAGE] [--mode steer|queue] [--from LABEL] [--request-id ID]
   search QUERY [--expanded] [--archived exclude|include|only]
 
@@ -18,7 +18,7 @@ Results are JSON on stdout. Errors go to stderr with a nonzero exit status.`
 
 const string = { type: 'string' }
 const options = {
-  open: { cwd: string, 'workspace-id': string },
+  open: { cwd: string, 'workspace-id': string, title: string },
   send: { mode: string, from: string, 'request-id': string },
   search: { expanded: { type: 'boolean' }, archived: string },
 }
@@ -34,9 +34,11 @@ export async function parseCommand(argv, stdin = process.stdin) {
       if (count || (values.cwd !== undefined && values['workspace-id'] !== undefined)) {
         throw new Error('Choose --cwd or --workspace-id')
       }
-      return values['workspace-id'] === undefined
+      const placement = values['workspace-id'] === undefined
         ? { cwd: resolve(text(values.cwd ?? process.cwd(), 'cwd', 4096)) }
         : { workspace_id: text(values['workspace-id'], 'workspace-id', 256) }
+      if (values.title?.trim()) placement.title = text(values.title.trim(), 'title')
+      return placement
     }
     case 'send': {
       if (count < 1 || count > 2) throw new Error('Expected SESSION_ID and an optional MESSAGE')

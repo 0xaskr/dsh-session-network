@@ -7,6 +7,7 @@ import {
   Conflict,
   digest,
   field,
+  nameSession,
   observe,
   output,
   parameters,
@@ -37,6 +38,7 @@ const messageField = field('Opaque message body delivered to the recipient Sessi
 
 const openParameters = parameters({
   request_id: endpointRequest,
+  title: field('Short, descriptive sidebar title for the new Session. Defaults to request_id. Retries preserve existing titles.'),
   workspace_id: workspaceIdField,
   cwd: cwdField,
 }, ['request_id'])
@@ -164,6 +166,21 @@ function endpointResult(row, reused = false, warning) {
   })
 }
 
+async function confirmEndpoint(ctx, store, operation, row, observation, reused) {
+  validateEndpointSession(ctx, observation, row)
+  const current = observation.projections?.values.title
+  // Only a pending initial title can trigger a write. Never overwrite a later user rename.
+  const naming = row.pendingTitle && !current
+    ? await nameSession(args => ctx.sessionController.rename(args), row.sessionId, row.pendingTitle)
+    : compact({ title: current ?? undefined })
+  const ready = await store.save('endpoints', operation, {
+    ...row,
+    state: 'ready',
+    pendingTitle: naming.warning ? row.pendingTitle : undefined,
+  })
+  return { ...endpointResult(ready, reused), ...naming }
+}
+
 async function openEndpoint(ctx, store, args, exec) {
   const caller = topLevel(exec)
   const input = supplied(args)
@@ -189,6 +206,7 @@ async function openEndpoint(ctx, store, args, exec) {
         owner: caller.id,
         request,
         fingerprint,
+        pendingTitle: input.title === undefined ? request : text(input.title, 'title').trim(),
         sessionId,
         workspaceId: selected.workspaceId,
         workspace: selected.workspace,
@@ -203,12 +221,10 @@ async function openEndpoint(ctx, store, args, exec) {
       return endpointResult(archived, true, 'Session is archived and was not recreated.')
     }
 
-    const prior = await observe(ctx, sessionId, exec.signal, 'none')
+    const prior = await observe(ctx, sessionId, exec.signal, 'all')
     if (prior) {
       try {
-        validateEndpointSession(ctx, prior, row)
-        const ready = await store.save('endpoints', operation, { ...row, state: 'ready' })
-        return endpointResult(ready, true)
+        return await confirmEndpoint(ctx, store, operation, row, prior, true)
       } finally {
         releaseObservation(prior)
       }
@@ -226,11 +242,9 @@ async function openEndpoint(ctx, store, args, exec) {
         ...(selected.workspaceId ? { workspaceId: selected.workspaceId } : { cwd: selected.cwd }),
       }))
       if (created.sessionId !== sessionId) throw new Error('Host returned a different Session ID')
-      persisted = await observe(ctx, sessionId, exec.signal, 'none')
+      persisted = await observe(ctx, sessionId, exec.signal, 'all')
       if (!persisted) throw new Error('Host did not confirm Session persistence')
-      validateEndpointSession(ctx, persisted, row)
-      const ready = await store.save('endpoints', operation, { ...row, state: 'ready' })
-      return endpointResult(ready)
+      return await confirmEndpoint(ctx, store, operation, row, persisted, false)
     } catch (error) {
       const unknown = await store.save('endpoints', operation, { ...row, state: 'unknown' })
       return endpointResult(unknown, false, String(error?.message ?? error))
@@ -410,7 +424,7 @@ export function apply(ctx) {
   register(ctx, {
     name: 'session_open',
     host: 'independent',
-    description: 'Open one durable top-level Session endpoint. The network creates no task and sends no initial message.',
+    description: 'Open and name one durable top-level Session. Choose a short title describing its purpose. No task or initial message is sent.',
     parameters: openParameters,
     output,
     execute: (args, exec) => openEndpoint(ctx, store, args, exec),

@@ -89,9 +89,12 @@ The network deliberately leaves higher-level behavior to the caller. It has no r
 ```json
 {
   "request_id": "worker-a",
+  "title": "Message test · A",
   "workspace_id": "workspace-123"
 }
 ```
+
+`title` sets the sidebar name and defaults to `request_id` when blank or omitted. The result includes the title DSH accepted. Retries preserve manual renames. If naming fails, the result keeps the Session ID and includes a `warning`; retry with the same key to finish naming it.
 
 Supply either an exact `workspace_id` or an absolute `cwd`. Omit both to inherit the caller's current Workspace or directory. Both tools treat empty or whitespace-only optional fields as omitted, including on retries. The result contains a stable `session_id` and one of these states.
 
@@ -153,7 +156,7 @@ export DSH_LOGIN_URL
 
 ```bash
 # Open a blank Session in this directory and capture its ID with jq.
-sid=$(dsh-session-network open --cwd "$PWD" | jq -er .session_id)
+sid=$(dsh-session-network open --cwd "$PWD" --title 'Diff review' | jq -er .session_id)
 dsh-session-network send "$sid" 'Review the current diff.' --from Codex
 printf '%s\n' 'Summarize the test results.' | dsh-session-network send "$sid" --mode queue
 dsh-session-network search 'test results'
@@ -163,7 +166,7 @@ Each command writes one JSON object to stdout. Errors go to stderr and exit nonz
 
 | Command | Behavior |
 |---|---|
-| `open` | Create a new blank Session. Defaults to the current directory. Pass `--cwd PATH` or `--workspace-id ID`. Save the returned `session_id`. |
+| `open` | Create a new blank Session in the current directory or specify `--cwd PATH` or `--workspace-id ID`. Use `--title TITLE` to override the default `Session` plus the last eight characters of the ID. Save the returned `session_id`. |
 | `send SESSION_ID [MESSAGE]` | Use an existing ID from `open`, `search` or the plugin's `session_open`. Omit the message to read stdin. The default `steer` inserts at the next input boundary. `--mode queue` waits for the next turn. Both wake an idle Session. |
 | `search QUERY` | Search across workspaces visible in the Web sidebar. The default excludes archived Sessions. Use `--archived include` or `--archived only` to change the scope and `--expanded` for a larger result window. |
 

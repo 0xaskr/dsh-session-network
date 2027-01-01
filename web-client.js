@@ -1,6 +1,7 @@
 /** DSH Web transport. Keep wire names and response formats out of the CLI. */
 import { randomUUID } from 'node:crypto'
 import { on, once } from 'node:events'
+import { nameSession } from './ledger.js'
 
 async function login(loginUrl, signal) {
   const url = URL.parse(loginUrl)
@@ -79,7 +80,9 @@ export async function runWeb(command, input, loginUrl, timeout = AbortSignal.tim
         const placement = input.workspace_id ? { workspaceId: input.workspace_id } : { cwd: input.cwd }
         const { sessionId } = await rpc('session/create', placement)
         if (!sessionId) throw new Error('DSH did not return a Session ID')
-        return { session_id: sessionId }
+        const title = input.title || `Session ${sessionId.slice(-8)}`
+        const naming = await nameSession(args => rpc('session/rename', args), sessionId, title)
+        return { session_id: sessionId, ...naming }
       }
       case 'send': {
         const { accepted } = await rpc('session/prompt', {

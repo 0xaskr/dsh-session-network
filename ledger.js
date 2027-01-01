@@ -44,6 +44,16 @@ export function text(value, label, max = 12000) {
   return value
 }
 
+// Creation has already succeeded. Keep the address even if the separate rename fails.
+export async function nameSession(rename, sessionId, title) {
+  try {
+    const accepted = await rename({ sessionId, title })
+    return { title: text(accepted.title, 'title') }
+  } catch (error) {
+    return { warning: `Session title not confirmed: ${error?.message ?? error}` }
+  }
+}
+
 /** Observe an exact Session without activating an Agent. */
 export async function observe(ctx, id, signal, projectionMode = 'none') {
   try {

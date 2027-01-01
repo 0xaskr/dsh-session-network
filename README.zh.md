@@ -84,9 +84,12 @@ dsh-session-network-update --profile web --ref release-tag
 ```json
 {
   "request_id": "worker-a",
+  "title": "消息互测 · A",
   "workspace_id": "workspace-123"
 }
 ```
+
+`title` 是侧栏显示的会话名，省略或留空时使用 `request_id`。返回值包含 DSH 实际接受的标题。重复打开同一端点会保留你手动修改的名称。如果命名失败，返回值仍包含会话 ID 和 `warning`，用原请求键重试即可补设标题。
 
 传入确切的 `workspace_id` 或绝对路径 `cwd`，二选一。两者都省略时继承调用方当前 Workspace 或目录。两个工具均将空字符串或纯空白的可选字段视为省略，重试时也一样。结果会返回稳定的 `session_id` 和以下状态之一。
 
@@ -148,7 +151,7 @@ export DSH_LOGIN_URL
 
 ```bash
 # 在当前目录创建空白会话，用 jq 取出 ID。
-sid=$(dsh-session-network open --cwd "$PWD" | jq -er .session_id)
+sid=$(dsh-session-network open --cwd "$PWD" --title '代码审阅' | jq -er .session_id)
 dsh-session-network send "$sid" '请审查当前代码差异。' --from Codex
 printf '%s\n' '请总结测试结果。' | dsh-session-network send "$sid" --mode queue
 dsh-session-network search '测试结果'
@@ -158,7 +161,7 @@ dsh-session-network search '测试结果'
 
 | 命令 | 行为 |
 |---|---|
-| `open` | 每次新建空白会话，默认使用当前目录。可指定 `--cwd PATH` 或 `--workspace-id ID`。保存返回的 `session_id`。 |
+| `open` | 每次新建空白会话，默认使用当前目录。可指定 `--cwd PATH` 或 `--workspace-id ID`。用 `--title TITLE` 命名，默认用 `Session` 加会话 ID 的末八位。保存返回的 `session_id`。 |
 | `send SESSION_ID [MESSAGE]` | 使用 `open`、`search` 或插件 `session_open` 返回的已有 ID。省略正文时读取标准输入。默认 `steer` 在下一个输入点插话，`--mode queue` 排到下一轮。两种模式都会唤醒空闲会话。 |
 | `search QUERY` | 跨工作区搜索 Web 侧边栏可见的会话。默认排除已归档会话，`--archived include` 包含归档，`--archived only` 只查归档。使用 `--expanded` 扩大结果范围。 |
 

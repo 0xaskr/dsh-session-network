@@ -69,17 +69,22 @@ async function checkHost(ctx, reload) {
     await symlink(plain, alias, 'junction')
     const linked = await openPlain(alias)
     assert.equal(linked.state, 'ready', JSON.stringify(linked))
+    assert.equal(linked.title, 'plain')
     assert.equal(linked.cwd, plain)
     assert.equal(linked.workspace_id, undefined)
     assert.equal((await openPlain(plain)).session_id, linked.session_id)
     assert.equal((await openPlain(alias)).reused, true)
     await assert.rejects(openPlain(process.cwd()), /different endpoint placement/)
 
-    const opened = await invoke('session_open', { request_id: 'endpoint-one', workspace_id: workspace.id, cwd: '' }, owner)
+    const opened = await invoke('session_open', {
+      request_id: 'endpoint-one', workspace_id: workspace.id, cwd: '', title: '测试   会话',
+    }, owner)
     assert.equal(opened.state, 'ready', JSON.stringify(opened))
+    assert.equal(opened.title, '测试 会话')
     assert.equal(opened.reused, false)
     endpoint = opened.session_id
     const blankHistory = await history(endpoint)
+    assert.deepEqual(blankHistory.filter(e => e.type === 'session/title').map(e => e.data.title), [opened.title])
     assert.equal(blankHistory.filter(event => event.type === 'user/message').length, 0)
     assert.equal(blankHistory.filter(event => event.type === 'agent/inbox/spliced').length, 0)
 
@@ -123,6 +128,8 @@ async function checkHost(ctx, reload) {
     const opened = await invoke('session_open', { request_id: 'endpoint-one', workspace_id: workspace.id }, owner)
     assert.equal(opened.session_id, endpoint)
     assert.equal(opened.reused, true)
+    assert.equal(opened.title, '测试 会话')
+    assert.equal((await history(endpoint)).filter(e => e.type === 'session/title').length, 1)
     const sent = await invoke('session_send', {
       request_id: 'message-one',
       session_id: endpoint,

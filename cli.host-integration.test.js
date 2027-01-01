@@ -51,8 +51,11 @@ test('open, send and search against a Web Host without extra plugins', { timeout
     })
     return JSON.parse(stdout)
   }
-  const { session_id: target } = await run('open', '--cwd', root)
+  const fallback = await run('open', '--cwd', root)
+  assert.ok(fallback.title?.includes(fallback.session_id.slice(-8)))
+  const { session_id: target, title } = await run('open', '--cwd', root, '--title', '命令行会话')
   assert.ok(target)
+  assert.equal(title, '命令行会话')
   const keyword = '外部搜索测试'
   const sent = await run('send', target, keyword, '--from', 'Codex', '--request-id', 'first')
   assert.deepEqual(sent, { request_id: 'first', accepted: true })
@@ -64,6 +67,7 @@ test('open, send and search against a Web Host without extra plugins', { timeout
     await sleep(200)
   }
   assert.equal(search.items[0]?.session_id, target, JSON.stringify(search))
+  assert.equal(search.items[0].title, title)
   assert.match(search.items[0].snippet, /外部搜索测试/)
   assert.equal(typeof search.complete, 'boolean')
   const empty = await run('search', keyword, '--expanded', '--archived', 'only')

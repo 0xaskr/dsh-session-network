@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-network",
-  "version": "3.2.2",
+  "version": "3.3.0",
   "engines": { "dsh": "^0.4.0-rc.1" },
   "scripts": {
     "test": "node --test index.test.js cli.test.js update.test.js client.test.js",
