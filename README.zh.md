@@ -52,7 +52,7 @@ dsh-session-network-update --profile web --ref main
 dsh-session-network-update --profile web --ref main --dry-run
 
 # 也可以更新到 GitHub 上已经推送的 release tag。
-dsh-session-network-update --profile web --ref v3.1.0
+dsh-session-network-update --profile web --ref v3.1.1
 ```
 
 该助手用 `git ls-remote` 解析 ref，然后执行 `dsh plugin --profile web add github:0xaskr/dsh-session-network#<40 位 SHA> --save-exact`。它只修改所选 profile 的 `package.json` 和 lockfile，不修改本仓库，也不需要 `DSH_LOGIN_URL`。如果运行中的 Web Host 没有自动重新组合变更后的 bundle，请在命令完成后重启 Web Host。
@@ -115,6 +115,7 @@ dsh-session-network-update --profile web --ref v3.1.0
 |---|---|
 | `accepted` | 收件方收件箱已接收消息，不代表收件方已经执行或回复。 |
 | `rejected` | Host 已确认投递前拒绝，例如目标已归档或由 subagent 路由占用。 |
+| `unknown` | 投递或结果无法确认。重试会返回这个持久化结果，不会再次发送副本。 |
 
 完全相同的重复调用返回原结果，不会再次发送副本。包括自发自收在内的无效参数会在创建消息记录之前失败。
 

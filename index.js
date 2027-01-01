@@ -11,6 +11,7 @@ import {
   output,
   parameters,
   requestKey,
+  releaseObservation,
   supplied,
   text,
   topLevel,
@@ -86,7 +87,7 @@ async function resolvePlacement(ctx, caller, args) {
     if (!isAbsolute(args.cwd)) throw new TypeError('cwd must be an absolute directory')
     const cwd = resolve(args.cwd)
     const workspace = await registry.resolveByPath(cwd)
-    return placement(ctx, workspace, cwd)
+    return placement(ctx, workspace, workspaceDirectory(ctx, workspace) ?? cwd)
   }
 
   const current = workspaces.find(item => item.sessionIds?.includes(caller.id))
@@ -101,11 +102,38 @@ async function resolvePlacement(ctx, caller, args) {
   return placement(ctx, workspace, workspaceDirectory(ctx, workspace) ?? cwd)
 }
 
-function validateEndpointSession(observation, record) {
+function validateEndpointSession(ctx, observation, record) {
   const header = observation.header
   if (header.id !== record.sessionId || header.cwd !== record.cwd || header.parentSession || header.origin === 'subagent') {
     throw new Conflict(`Session ${record.sessionId} has a different directory or owner`)
   }
+  if (record.workspaceId !== undefined
+    && ctx.workspaceRegistry.resolveBySession?.(record.sessionId)?.id !== record.workspaceId) {
+    throw new Conflict(`Session ${record.sessionId} is not attached to workspace ${record.workspaceId}`)
+  }
+}
+
+async function storedPlacement(ctx, input, row) {
+  if (input.workspace_id !== undefined && input.cwd !== undefined) {
+    throw new TypeError('Choose workspace_id or cwd')
+  }
+  if (input.workspace_id !== undefined) {
+    text(input.workspace_id, 'workspace_id', 256)
+    if (input.workspace_id !== row.workspaceId) {
+      throw new Conflict(`request_id ${row.request} already has a different endpoint placement`)
+    }
+  } else if (input.cwd !== undefined) {
+    text(input.cwd, 'cwd', 4096)
+    if (!isAbsolute(input.cwd)) throw new TypeError('cwd must be an absolute directory')
+    const cwd = resolve(input.cwd)
+    if (cwd !== row.cwd) {
+      const workspace = await ctx.workspaceRegistry.resolveByPath(cwd).catch(() => undefined)
+      if (workspace?.id !== row.workspaceId) {
+        throw new Conflict(`request_id ${row.request} already has a different endpoint placement`)
+      }
+    }
+  }
+  return compact({ workspaceId: row.workspaceId, workspace: row.workspace, cwd: row.cwd })
 }
 
 function endpointResult(row, reused = false, warning) {
@@ -125,12 +153,13 @@ async function openEndpoint(ctx, store, args, exec) {
   const caller = topLevel(exec)
   const input = supplied(args)
   const request = checkKey(input.request_id)
-  const selected = await resolvePlacement(ctx, caller, input)
-  const fingerprint = digest([selected.workspaceId ?? null, selected.cwd])
   const operation = requestKey(caller.id, request)
+  const table = await store.table('endpoints')
+  const existing = table.get(operation)
+  const selected = existing ? await storedPlacement(ctx, input, existing) : await resolvePlacement(ctx, caller, input)
+  const fingerprint = existing?.fingerprint ?? digest([selected.workspaceId ?? null, selected.cwd])
 
   return store.once(`open:${operation}`, fingerprint, async () => {
-    const table = await store.table('endpoints')
     let row = table.get(operation)
     const sessionId = endpointIdentity(caller.id, request)
     if (row && row.fingerprint !== fingerprint) {
@@ -158,14 +187,19 @@ async function openEndpoint(ctx, store, args, exec) {
 
     const prior = await observe(ctx, sessionId, exec.signal, 'none')
     if (prior) {
-      validateEndpointSession(prior, row)
-      const ready = await store.save('endpoints', operation, { ...row, state: 'ready' })
-      return endpointResult(ready, true)
+      try {
+        validateEndpointSession(ctx, prior, row)
+        const ready = await store.save('endpoints', operation, { ...row, state: 'ready' })
+        return endpointResult(ready, true)
+      } finally {
+        releaseObservation(prior)
+      }
     }
     if (row.state !== 'reserved' && row.state !== 'unknown') {
       return endpointResult(row, true, 'The original endpoint is unavailable. No replacement was created.')
     }
 
+    let persisted
     try {
       exec.signal.throwIfAborted()
       const created = await ctx.sessionController.create(compact({
@@ -173,14 +207,16 @@ async function openEndpoint(ctx, store, args, exec) {
         ...(selected.workspaceId ? { workspaceId: selected.workspaceId } : { cwd: selected.cwd }),
       }))
       if (created.sessionId !== sessionId) throw new Error('Host returned a different Session ID')
-      const persisted = await observe(ctx, sessionId, exec.signal, 'none')
+      persisted = await observe(ctx, sessionId, exec.signal, 'none')
       if (!persisted) throw new Error('Host did not confirm Session persistence')
-      validateEndpointSession(persisted, row)
+      validateEndpointSession(ctx, persisted, row)
       const ready = await store.save('endpoints', operation, { ...row, state: 'ready' })
       return endpointResult(ready)
     } catch (error) {
       const unknown = await store.save('endpoints', operation, { ...row, state: 'unknown' })
       return endpointResult(unknown, false, String(error?.message ?? error))
+    } finally {
+      releaseObservation(persisted)
     }
   })
 }
@@ -212,6 +248,14 @@ function messageResult(row, reused, warning) {
   })
 }
 
+const definiteRejections = new Set([
+  'SESSION_MESSAGE_SELF',
+  'SESSION_MESSAGE_ARCHIVED',
+  'SESSION_MESSAGE_SUBAGENT_OWNED',
+  'session/not-found',
+  'session/agent-busy',
+])
+
 async function dispatch(ctx, exec, row, message) {
   let nested
   try {
@@ -227,18 +271,49 @@ async function dispatch(ctx, exec, row, message) {
     })
   } catch (error) {
     const code = error?.info?.code ?? error?.code
-    return { status: 'rejected', code }
+    return { status: 'unknown', code }
   }
   for (const context of nested.additionalContexts ?? []) exec.deferContext?.(context)
   if (nested.concluded) exec.concludeTurn?.()
   const result = nested.results?.[0]?.result
   const code = result?.error?.info?.code ?? result?.error?.code
-  if (result?.isError) return { status: 'rejected', code }
-  if (!result?.value?.message_id) return { status: 'rejected', code }
+  if (result?.isError) return { status: definiteRejections.has(code) ? 'rejected' : 'unknown', code }
+  if (!result?.value?.message_id) return { status: 'unknown', code }
   return { status: 'accepted', messageId: result.value.message_id }
 }
 
-async function sendMessage(ctx, store, args, exec) {
+function recentWindow(table, windows, owner, now) {
+  let window = windows.get(owner)
+  if (!window) {
+    window = new Map()
+    for (const [key, item] of table.entries()) {
+      if (item.owner === owner && item.time > now - 60_000) window.set(key, item.time)
+    }
+    windows.set(owner, window)
+  }
+  for (const [key, time] of window) {
+    if (time <= now - 60_000) window.delete(key)
+  }
+  return window
+}
+
+async function unknownMessage(store, key, row, error) {
+  const unknown = {
+    ...row,
+    status: 'unknown',
+    code: error?.code ?? 'SESSION_NETWORK_RESULT_UNKNOWN',
+  }
+  try {
+    const saved = await store.save('messages', key, unknown)
+    return messageResult(saved, false, String(error?.message ?? error))
+  } catch {
+    // The initial row was persisted before dispatch, so returning unknown is
+    // safer than converting an already-delivered message to rejected.
+    return messageResult(unknown, false, String(error?.message ?? error))
+  }
+}
+
+async function sendMessage(ctx, store, windows, args, exec) {
   const owner = topLevel(exec).id
   const input = supplied(args)
   const request = checkKey(input.request_id)
@@ -270,33 +345,35 @@ async function sendMessage(ctx, store, args, exec) {
       correlationId,
       replyTo,
       time: Date.now(),
-      status: 'rejected',
+      status: 'unknown',
     })
     try {
       await store.serialize(async () => {
         exec.signal.throwIfAborted()
-        const recent = Array.from(table.entries(), ([, item]) => item).filter(item =>
-          item.owner === owner && item.time > row.time - 60_000)
-        if (recent.length >= 60) {
+        const window = recentWindow(table, windows, owner, row.time)
+        if (window.size >= 60) {
           const error = new Error('Tracked message limit reached for this sender (60 per minute)')
           error.code = 'SESSION_NETWORK_RATE_LIMIT'
           throw error
         }
+        window.set(key, row.time)
         await store.save('messages', key, row)
       })
     } catch (error) {
       if (error?.code !== 'SESSION_NETWORK_RATE_LIMIT') throw error
-      const rejected = await store.save('messages', key, { ...row, status: 'rejected', code: error.code })
-      return messageResult(rejected, false, error.message)
+      return messageResult({ ...row, status: 'rejected', code: error.code }, false, error.message)
     }
 
     try {
       const outcome = await dispatch(ctx, exec, row, message)
-      const saved = await store.save('messages', key, { ...row, ...outcome })
-      return messageResult(saved, false)
+      try {
+        const saved = await store.save('messages', key, { ...row, ...outcome })
+        return messageResult(saved, false)
+      } catch (error) {
+        return unknownMessage(store, key, row, error)
+      }
     } catch (error) {
-      const saved = await store.save('messages', key, { ...row, status: 'rejected', code: error?.code })
-      return messageResult(saved, false)
+      return unknownMessage(store, key, row, error)
     }
   })
 }
@@ -307,6 +384,7 @@ function register(ctx, tool) {
 
 export function apply(ctx) {
   const store = openNetworkStore(ctx)
+  const recentMessages = new Map()
   register(ctx, {
     name: 'session_open',
     host: 'independent',
@@ -321,6 +399,6 @@ export function apply(ctx) {
     description: 'Deliver one opaque message to a Session with a durable idempotency key and send result.',
     parameters: sendParameters,
     output,
-    execute: (args, exec) => sendMessage(ctx, store, args, exec),
+    execute: (args, exec) => sendMessage(ctx, store, recentMessages, args, exec),
   })
 }

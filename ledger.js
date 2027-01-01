@@ -53,6 +53,10 @@ export async function observe(ctx, id, signal, projectionMode = 'none') {
   }
 }
 
+export function releaseObservation(observation) {
+  observation?.[Symbol.dispose]?.()
+}
+
 export const render = (_args, value) => [{ type: 'text', text: JSON.stringify(value) }]
 export const output = { schema: { type: 'object', additionalProperties: true, properties: {} }, render }
 export const field = description => ({ type: 'string', description })

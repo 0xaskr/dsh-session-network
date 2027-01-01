@@ -57,7 +57,7 @@ dsh-session-network-update --profile web --ref main
 dsh-session-network-update --profile web --ref main --dry-run
 
 # Or update to a release tag pushed to GitHub.
-dsh-session-network-update --profile web --ref v3.1.0
+dsh-session-network-update --profile web --ref v3.1.1
 ```
 
 The helper resolves the ref with `git ls-remote`, then runs `dsh plugin --profile web add github:0xaskr/dsh-session-network#<40-char-sha> --save-exact`. It changes only the selected profile's `package.json` and lockfile; it does not modify this repository or require `DSH_LOGIN_URL`. Restart the Web Host after the command if the running profile does not recompose the changed bundle automatically.
@@ -120,6 +120,7 @@ Each message key is scoped to its sending Session. An exact repeat returns the o
 |---|---|
 | `accepted` | The recipient inbox accepted the message. This says nothing about execution or reply. |
 | `rejected` | The Host confirmed a pre-delivery refusal, such as an archived or subagent-owned target. |
+| `unknown` | The delivery or its result could not be confirmed. Retry returns this durable result without sending a second copy. |
 
 An exact repeat returns the original result and never sends another copy. Invalid arguments, including a self target, fail before a message record is created.
 

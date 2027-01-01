@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { apply } from './index.js'
 
-function makeObservation(id, workspaceId, cwd) {
+function makeObservation(id, workspaceId, cwd, onDispose = () => {}) {
   const events = []
   return {
     header: { id, cwd, workspaceId },
@@ -14,7 +14,7 @@ function makeObservation(id, workspaceId, cwd) {
       seq: 0,
       readEvents: async (from, to) => events.slice(from, to),
     },
-    [Symbol.dispose]() {},
+    [Symbol.dispose]: onDispose,
   }
 }
 
@@ -27,7 +27,9 @@ function fixture(t) {
     sessionIds: ['session-caller'],
   }
   const workspaces = [workspace]
+  let listedWorkspaces = workspaces
   const environments = new Map([['environment-dsa', '/work/dsa']])
+  let observationDisposals = 0
   const sessions = new Map([['session-caller', makeObservation('session-caller', workspace.id, '/work/dsa')]])
   const agents = new Map()
   const registered = []
@@ -35,6 +37,8 @@ function fixture(t) {
   let sendCount = 0
   let failNextSend = false
   let insertThenFail = false
+  let failAcceptedSave = false
+  let messagePuts = 0
 
   const caller = {
     id: 'session-caller',
@@ -52,7 +56,7 @@ function fixture(t) {
     const cwd = request.workspaceId
       ? environments.get(workspaces.find(item => item.id === request.workspaceId).defaultEnvironmentId)
       : request.cwd
-    if (!existing) sessions.set(id, makeObservation(id, request.workspaceId, cwd))
+    if (!existing) sessions.set(id, makeObservation(id, request.workspaceId, cwd, () => { observationDisposals++ }))
     const observation = sessions.get(id)
     const agent = agents.get(id) ?? {
       id,
@@ -106,7 +110,13 @@ function fixture(t) {
       table: name => ({
         get: key => tables[name].get(key),
         entries: () => tables[name].entries(),
-        put: async (key, row) => tables[name].set(key, structuredClone(spec.tables[name].valueSchema.parse(row))),
+        put: async (key, row) => {
+          if (name === 'messages') {
+            messagePuts++
+            if (failAcceptedSave && messagePuts === 2) throw new Error('result persistence failed')
+          }
+          tables[name].set(key, structuredClone(spec.tables[name].valueSchema.parse(row)))
+        },
       }),
       close: async () => {},
     }),
@@ -129,8 +139,10 @@ function fixture(t) {
     },
     workspaceRegistry: {
       archivedSessionIds: [],
-      list: () => workspaces,
-      resolveByPath: async path => workspaces.find(item => environments.get(item.defaultEnvironmentId) === path),
+      list: () => listedWorkspaces,
+      resolveByPath: async path => listedWorkspaces.find(item => environments.get(item.defaultEnvironmentId) === path)
+        ?? (path === '/work/link' ? workspace : undefined),
+      resolveBySession: id => workspaces.find(item => item.sessionIds.includes(id)),
       environments: { mainDirectory: id => environments.get(id) },
     },
     workingDirectory: { get: () => '/work/dsa' },
@@ -148,6 +160,11 @@ function fixture(t) {
     tool,
     failSend: () => { failNextSend = true },
     failAfterInsert: () => { insertThenFail = true },
+    failAcceptedSave: () => { failAcceptedSave = true },
+    hideWorkspaces: () => { listedWorkspaces = [] },
+    detachFromWorkspace: id => { workspace.sessionIds = workspace.sessionIds.filter(item => item !== id) },
+    tables,
+    get observationDisposals() { return observationDisposals },
     get sendCount() { return sendCount },
   }
 }
@@ -177,6 +194,36 @@ test('opens one stable blank endpoint without creating a task or message', async
     workspaceId: 'workspace-dsa',
   })
   assert.equal(f.sessions.get(first.session_id).events.length, 0)
+  assert.equal(f.observationDisposals, 2)
+})
+
+test('retries a stored endpoint without resolving a removed Workspace placement', async t => {
+  const f = fixture(t)
+  const first = await openPeer(f)
+  f.hideWorkspaces()
+  const retry = await f.tool('session_open').execute({
+    request_id: 'peer-open', workspace_id: 'workspace-dsa',
+  }, f.exec)
+  assert.equal(retry.session_id, first.session_id)
+  assert.equal(retry.state, 'ready')
+  assert.equal(retry.reused, true)
+})
+
+test('canonicalizes a Workspace symlink before validating the created Session', async t => {
+  const f = fixture(t)
+  const opened = await f.tool('session_open').execute({ request_id: 'symlink', cwd: '/work/link' }, f.exec)
+  assert.equal(opened.state, 'ready')
+  assert.equal(opened.cwd, '/work/dsa')
+})
+
+test('does not mark an endpoint ready after Workspace detachment', async t => {
+  const f = fixture(t)
+  const peer = await openPeer(f)
+  f.detachFromWorkspace(peer.session_id)
+  await assert.rejects(
+    f.tool('session_open').execute({ request_id: 'peer-open' }, f.exec),
+    /not attached to workspace/,
+  )
 })
 
 test('conflicting placement under one open key fails before creating another endpoint', async t => {
@@ -223,20 +270,33 @@ test('delivers an opaque body with metadata and deduplicates exact sends', async
   assert.ok(body.endsWith(args.message))
 })
 
-test('returns local send failures without retrying', async t => {
+test('returns ambiguous send failures as unknown without retrying', async t => {
   const f = fixture(t)
   const peer = await openPeer(f)
   const failed = { request_id: 'failed', session_id: peer.session_id, message: 'not delivered' }
   f.failSend()
-  assert.equal((await f.tool('session_send').execute(failed, f.exec)).status, 'rejected')
-  assert.equal((await f.tool('session_send').execute(failed, f.exec)).status, 'rejected')
+  assert.equal((await f.tool('session_send').execute(failed, f.exec)).status, 'unknown')
+  assert.equal((await f.tool('session_send').execute(failed, f.exec)).status, 'unknown')
   assert.equal(f.sendCount, 1)
 
   const late = { request_id: 'late', session_id: peer.session_id, message: 'inserted before cancellation' }
   f.failAfterInsert()
-  assert.equal((await f.tool('session_send').execute(late, f.exec)).status, 'rejected')
-  assert.equal((await f.tool('session_send').execute(late, f.exec)).status, 'rejected')
+  assert.equal((await f.tool('session_send').execute(late, f.exec)).status, 'unknown')
+  assert.equal((await f.tool('session_send').execute(late, f.exec)).status, 'unknown')
   assert.equal(f.sendCount, 2)
+})
+
+test('does not downgrade an accepted delivery when result persistence fails', async t => {
+  const f = fixture(t)
+  const peer = await openPeer(f)
+  const args = { request_id: 'persist-fail', session_id: peer.session_id, message: 'persist this result' }
+  f.failAcceptedSave()
+  const first = await f.tool('session_send').execute(args, f.exec)
+  const retry = await f.tool('session_send').execute(args, f.exec)
+  assert.equal(first.status, 'unknown')
+  assert.equal(retry.status, 'unknown')
+  assert.equal(retry.reused, true)
+  assert.equal(f.sendCount, 1)
 })
 
 test('rejects self-send and conflicting message keys', async t => {
@@ -271,4 +331,5 @@ test('limits tracked sends to sixty per sender per minute', async t => {
   assert.equal(limited.status, 'rejected')
   assert.equal(limited.code, 'SESSION_NETWORK_RATE_LIMIT')
   assert.equal(f.sendCount, 60)
+  assert.equal(f.tables.messages.size, 60)
 })
