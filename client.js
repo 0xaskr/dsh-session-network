@@ -16,9 +16,9 @@ const en = {
   version: 'Version',
   source: 'Source',
   unavailable: 'The installed bundle is not available to the plugin manager.',
-  notGit: 'This installation is not a Git bundle that DSH can update from this tab.',
+  notGit: 'Web updates require a Git installation pinned to a full commit SHA. From the repository root, run node update.js --profile web --ref main once, then retry here.',
   refLabel: 'GitHub branch, tag, or commit',
-  refPlaceholder: 'main or v3.2.0',
+  refPlaceholder: 'main or a release tag',
   check: 'Check for update',
   checking: 'Checking GitHub…',
   checkingInstalled: 'Reading installed bundle…',
@@ -31,7 +31,7 @@ const en = {
   invalidRef: 'Enter a branch, tag, or full 40-character commit SHA.',
   invalidPackage: 'The selected ref does not contain a valid dsh-session-network package.json.',
   networkError: 'GitHub could not be checked: {message}',
-  stale: 'The installed bundle changed while this check was running. Check again before updating.',
+  stale: 'The selected ref or installed bundle changed. Check again before updating.',
   retry: 'Retry',
   viewInstalled: 'View installed bundle',
   noSource: 'Not reported',
@@ -45,9 +45,9 @@ const zh = {
   version: '版本',
   source: '来源',
   unavailable: '插件管理器没有找到当前安装包。',
-  notGit: '当前安装不是可由此页面更新的 Git 包。',
+  notGit: '网页更新需要将 Git 安装源固定到完整提交 SHA。请在本仓库根目录运行一次 node update.js --profile web --ref main，然后重试。',
   refLabel: 'GitHub 分支、tag 或提交',
-  refPlaceholder: 'main 或 v3.2.0',
+  refPlaceholder: 'main 或发布标签',
   check: '检查更新',
   checking: '正在检查 GitHub…',
   checkingInstalled: '正在读取已安装包…',
@@ -60,7 +60,7 @@ const zh = {
   invalidRef: '请输入分支、tag 或完整 40 位 commit SHA。',
   invalidPackage: '该 ref 中没有有效的 dsh-session-network package.json。',
   networkError: '无法检查 GitHub：{message}',
-  stale: '检查期间已安装包发生变化，请重新检查后再更新。',
+  stale: '所选版本或已安装包有变化，请重新检查后再更新。',
   retry: '重试',
   viewInstalled: '查看已安装包',
   noSource: '未报告',
@@ -85,6 +85,19 @@ function normalizeRef(value) {
     throw new Error('invalid ref')
   }
   return ref
+}
+
+function gitUpdateAvailable(installed) {
+  return installed?.phase === 'ready' && installed.update === 'git'
+}
+
+function matchesTargetRef(value, target) {
+  return value.trim() === target.ref
+}
+
+function invalidateRequest(request) {
+  request.controller?.abort()
+  request.controller = undefined
 }
 
 function validSha(value) {
@@ -135,7 +148,9 @@ function compareSemver(left, right) {
 async function githubJson(url, signal) {
   const response = await fetch(url, { headers: { Accept: 'application/vnd.github+json' }, signal })
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
-  return response.json()
+  const value = await response.json()
+  signal?.throwIfAborted()
+  return value
 }
 
 async function inspectGithubRef(input, signal) {
@@ -248,68 +263,61 @@ function GithubUpdateTab({ update, openPackage, githubContext, t }) {
   const [installed, setInstalled] = ReactRuntime.useState({ phase: 'loading' })
   const [result, setResult] = ReactRuntime.useState(null)
   const [reload, setReload] = ReactRuntime.useState(0)
-  const request = ReactRuntime.useRef({ id: 0, controller: undefined })
-  const mounted = ReactRuntime.useRef(true)
+  const request = ReactRuntime.useRef({ controller: undefined })
   const installedRef = ReactRuntime.useRef(installed)
   installedRef.current = installed
-
-  ReactRuntime.useEffect(() => () => {
-    mounted.current = false
-    request.current.controller?.abort()
-  }, [])
 
   ReactRuntime.useEffect(() => {
     let active = true
     let generation = 0
     const load = async () => {
       const current = ++generation
-      if (!active || !mounted.current) return
+      if (!active) return
+      invalidateRequest(request.current)
+      setResult(null)
       setInstalled({ phase: 'loading' })
       try {
         const value = await readInstalledBundle(githubContext)
-        if (active && mounted.current && current === generation) setInstalled({ phase: 'ready', ...value })
+        if (active && current === generation) setInstalled({ phase: 'ready', ...value })
       } catch (error) {
-        if (active && mounted.current && current === generation) setInstalled({ phase: 'error', message: messageOf(error) })
+        if (active && current === generation) setInstalled({ phase: 'error', message: messageOf(error) })
       }
     }
     void load()
     const off = githubContext.remote.$on('plugin-manager/changed', load)
-    return () => { active = false; generation++; off?.() }
+    return () => { active = false; invalidateRequest(request.current); off?.() }
   }, [githubContext, reload])
 
   const check = async event => {
     event?.preventDefault?.()
-    request.current.controller?.abort()
-    const controller = new AbortController()
-    const id = ++request.current.id
-    request.current.controller = controller
+    invalidateRequest(request.current)
+    if (!gitUpdateAvailable(installedRef.current)) return
     let normalized
     try {
       normalized = normalizeRef(ref)
     } catch (_error) {
-      if (id === request.current.id) request.current.controller = undefined
       setResult({ phase: 'error', message: textOf(t, 'invalidRef') })
       return
     }
+    const controller = new AbortController()
+    request.current.controller = controller
     setResult({ phase: 'checking', ref: normalized })
     try {
       const target = await inspectGithubRef(normalized, controller.signal)
-      if (id !== request.current.id || !mounted.current) return
-      const current = installedRef.current
-      if (current.phase !== 'ready') throw new Error('installed bundle is not ready')
-      if (current.update !== 'git') {
-        setResult({ phase: 'unsupported', target })
-      } else if (compareSemver(target.version, current.version) <= 0) {
+      if (controller.signal.aborted) return
+      const latest = installedRef.current
+      if (!gitUpdateAvailable(latest)) return
+      if (compareSemver(target.version, latest.version) <= 0) {
         setResult({ phase: 'same', target })
       } else {
         setResult({ phase: 'ready', target })
       }
     } catch (error) {
-      if (id !== request.current.id || !mounted.current) return
+      if (controller.signal.aborted) return
       const invalidPackage = messageOf(error) === 'invalid package metadata'
       setResult({ phase: 'error', message: textOf(t, invalidPackage ? 'invalidPackage' : 'networkError', { message: messageOf(error) }) })
     } finally {
-      if (id === request.current.id) request.current.controller = undefined
+      if (request.current.controller === controller) request.current.controller = undefined
     }
   }
 
@@ -317,7 +325,9 @@ function GithubUpdateTab({ update, openPackage, githubContext, t }) {
     if (result?.phase !== 'ready') return
     const target = result.target
     const current = installedRef.current
-    if (current.phase !== 'ready' || current.update !== 'git' || compareSemver(target.version, current.version) <= 0) {
+    if (!gitUpdateAvailable(current)
+      || !matchesTargetRef(ref, target)
+      || compareSemver(target.version, current.version) <= 0) {
       setResult({ phase: 'stale', target })
       return
     }
@@ -343,7 +353,6 @@ function GithubUpdateTab({ update, openPackage, githubContext, t }) {
   let resultContent = null
   if (result?.phase === 'checking') resultContent = ReactRuntime.createElement('div', { style: styles.muted, role: 'status', 'aria-live': 'polite' }, textOf(t, 'checking'))
   if (result?.phase === 'error') resultContent = ReactRuntime.createElement('div', { style: styles.error, role: 'alert' }, result.message)
-  if (result?.phase === 'unsupported') resultContent = ReactRuntime.createElement('div', { style: styles.warning, role: 'alert' }, textOf(t, 'notGit'))
   if (result?.phase === 'same') resultContent = ReactRuntime.createElement('div', { style: styles.warning, role: 'status' }, textOf(t, 'sameVersion', { version: result.target.version }))
   if (result?.phase === 'stale') resultContent = ReactRuntime.createElement('div', { style: styles.warning, role: 'alert' }, textOf(t, 'stale'))
   if (result?.phase === 'ready' || result?.phase === 'submitted') {
@@ -379,11 +388,18 @@ function GithubUpdateTab({ update, openPackage, githubContext, t }) {
           ReactRuntime.createElement('input', {
             id: 'dsh-session-network-github-ref', type: 'text', value: ref, autoComplete: 'off', spellCheck: false,
             placeholder: textOf(t, 'refPlaceholder'), style: styles.input,
-            onChange: event => { setRef(event.target.value); if (result !== null) setResult(null) },
+            onChange: event => {
+              invalidateRequest(request.current)
+              setRef(event.target.value)
+              if (result !== null) setResult(null)
+            },
           }),
         ),
-        ReactRuntime.createElement(Button, { primary: true, type: 'submit', disabled: result?.phase === 'checking' || installed.phase !== 'ready' }, textOf(t, 'check')),
+        ReactRuntime.createElement(Button, { primary: true, type: 'submit', disabled: result?.phase === 'checking' || !gitUpdateAvailable(installed) }, textOf(t, 'check')),
       ),
+      installed.phase === 'ready' && !gitUpdateAvailable(installed)
+        ? ReactRuntime.createElement('div', { style: styles.warning, role: 'status' }, textOf(t, 'notGit'))
+        : null,
       resultContent,
       installed.phase === 'error'
         ? ReactRuntime.createElement('div', { style: styles.actions }, ReactRuntime.createElement(Button, { onClick: () => setReload(value => value + 1) }, textOf(t, 'retry')))

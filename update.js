@@ -15,7 +15,7 @@ export const usage = `dsh-session-network-update [options]
 Resolve a GitHub branch or tag and pin the DSH profile to its full commit.
 
   --profile NAME  DSH profile to update (default: ${DEFAULT_PROFILE})
-  --source SPEC   GitHub/Git source to install (default: ${DEFAULT_SOURCE})
+  --source SPEC   GitHub/Git source without HTTP credentials (default: ${DEFAULT_SOURCE})
   --ref REF       branch, tag, refs/* name, or full commit SHA (default: ${DEFAULT_REF})
   --dry-run       print the resolved spec without changing the profile
   --help          show this help`
@@ -27,6 +27,16 @@ const options = {
   'dry-run': { type: 'boolean' },
 }
 
+function checkSource(source) {
+  if (typeof source !== 'string' || !source.trim()) throw new TypeError('--source must be nonblank')
+  const value = source.trim().replace(/^git\+/i, '')
+  if (!/^https?:/i.test(value)) return
+  const url = URL.parse(value)
+  if (!url || url.username || url.password) {
+    throw new TypeError('Use a valid HTTP(S) --source without embedded credentials; use a Git credential helper for authentication')
+  }
+}
+
 export function parseUpdateCommand(argv) {
   const { values, positionals } = parseArgs({ args: argv, options, allowPositionals: true })
   if (positionals.length) throw new Error('Unexpected positional arguments')
@@ -34,7 +44,7 @@ export function parseUpdateCommand(argv) {
   const source = values.source ?? DEFAULT_SOURCE
   const ref = values.ref ?? DEFAULT_REF
   if (typeof profile !== 'string' || !profile.trim()) throw new TypeError('--profile must be nonblank')
-  if (typeof source !== 'string' || !source.trim()) throw new TypeError('--source must be nonblank')
+  checkSource(source)
   if (typeof ref !== 'string' || !ref.trim() || ref.includes('#')) throw new TypeError('--ref must be a branch, tag, refs/* name, or full commit SHA')
   return { profile, source, ref, dryRun: values['dry-run'] === true }
 }
@@ -65,6 +75,7 @@ function rows(output) {
 }
 
 export async function resolveCommit(source, ref, run = execFile) {
+  checkSource(source)
   if (/^[0-9a-f]{40}$/iu.test(ref)) return ref.toLowerCase()
   const candidates = refCandidates(ref)
   let output
@@ -81,6 +92,7 @@ export async function resolveCommit(source, ref, run = execFile) {
 }
 
 export function installSpec(source, commit) {
+  checkSource(source)
   return `${source.replace(/#.*$/s, '')}#${commit}`
 }
 
@@ -96,6 +108,7 @@ async function runDsh(args) {
 }
 
 export async function updateProfile(input, run = runDsh, resolve = resolveCommit) {
+  checkSource(input.source)
   const commit = await resolve(input.source, input.ref)
   const spec = installSpec(input.source, commit)
   if (!input.dryRun) await run(['plugin', '--profile', input.profile, 'add', spec, '--save-exact'])

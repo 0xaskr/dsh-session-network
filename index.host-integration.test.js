@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -60,8 +60,21 @@ async function checkHost(ctx, reload) {
   }
 
   const owner = await agentFor(previous?.owner ?? (await ctx.sessionController.create({ cwd: process.cwd() })).sessionId)
+  const plain = path.join(process.cwd(), 'unregistered')
+  const alias = path.join(process.cwd(), 'alias')
+  const openPlain = cwd => invoke('session_open', { request_id: 'plain', cwd }, owner)
   let endpoint
   if (!reload) {
+    await mkdir(plain)
+    await symlink(plain, alias, 'junction')
+    const linked = await openPlain(alias)
+    assert.equal(linked.state, 'ready', JSON.stringify(linked))
+    assert.equal(linked.cwd, plain)
+    assert.equal(linked.workspace_id, undefined)
+    assert.equal((await openPlain(plain)).session_id, linked.session_id)
+    assert.equal((await openPlain(alias)).reused, true)
+    await assert.rejects(openPlain(process.cwd()), /different endpoint placement/)
+
     const opened = await invoke('session_open', { request_id: 'endpoint-one', workspace_id: workspace.id }, owner)
     assert.equal(opened.state, 'ready', JSON.stringify(opened))
     assert.equal(opened.reused, false)
@@ -94,10 +107,17 @@ async function checkHost(ctx, reload) {
       phase: process.env.HOST_TEST_PHASE,
       workspace_id: workspace.id,
       owner: owner.id,
+      linked: linked.session_id,
       endpoint,
       message_id: sent.message_id,
     }))
   } else {
+    // Only the cold test endpoint can be deleted without an active writer.
+    assert.deepEqual(await ctx.workspaceRegistry.deleteSession(previous.linked), [previous.linked])
+    const missing = await openPlain(alias)
+    assert.equal(missing.session_id, previous.linked)
+    assert.equal(missing.state, 'unavailable')
+
     endpoint = previous.endpoint
     const opened = await invoke('session_open', { request_id: 'endpoint-one', workspace_id: workspace.id }, owner)
     assert.equal(opened.session_id, endpoint)

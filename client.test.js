@@ -5,7 +5,10 @@ import vm from 'node:vm'
 
 async function loadClient(fetchImpl) {
   const source = `${await readFile(new URL('./client.js', import.meta.url), 'utf8')}
-window.__dshSessionNetworkTest = { normalizeRef, semver, compareSemver, inspectGithubRef }
+  window.__dshSessionNetworkTest = {
+    normalizeRef, semver, compareSemver, inspectGithubRef,
+    gitUpdateAvailable, matchesTargetRef, invalidateRequest, en, zh,
+  }
 `
   let definition
   const browser = {
@@ -88,4 +91,37 @@ test('client GitHub helpers validate refs and compare large semvers exactly', as
   assert.equal(calls.length, 2)
   assert.match(calls[0], /commits\/main$/u)
   assert.match(calls[1], new RegExp(`${commit.toLowerCase()}/package\\.json$`, 'u'))
+})
+
+test('client update checks only pinned Git installs and rejects a changed ref', async () => {
+  const { helpers } = await loadClient()
+  assert.equal(helpers.gitUpdateAvailable({ phase: 'ready', update: 'git' }), true)
+  assert.equal(helpers.gitUpdateAvailable({ phase: 'ready', update: 'registry' }), false)
+  assert.equal(helpers.gitUpdateAvailable({ phase: 'ready' }), false)
+  assert.equal(helpers.gitUpdateAvailable({ phase: 'loading', update: 'git' }), false)
+  assert.equal(helpers.matchesTargetRef(' main ', { ref: 'main' }), true)
+  assert.equal(helpers.matchesTargetRef('release', { ref: 'main' }), false)
+  assert.equal(helpers.matchesTargetRef('', { ref: 'main' }), false)
+  assert.match(helpers.en.notGit, /node update\.js.*--ref main/u)
+  assert.match(helpers.zh.notGit, /node update\.js.*--ref main/u)
+})
+
+test('a delayed main response cannot replace the result for a newly selected release', async () => {
+  const late = Promise.withResolvers()
+  const release = 'b'.repeat(40)
+  const { helpers } = await loadClient(async url => ({
+    ok: true,
+    json: async () => {
+      if (url.endsWith('/commits/main')) return late.promise
+      if (url.endsWith('/commits/release')) return { sha: release }
+      return { name: 'dsh-session-network', version: '3.3.0' }
+    },
+  }))
+  const request = { controller: new AbortController() }
+  const old = helpers.inspectGithubRef('main', request.controller.signal)
+  helpers.invalidateRequest(request)
+  const current = await helpers.inspectGithubRef('release')
+  assert.equal(current.sha, release)
+  late.resolve({ sha: 'a'.repeat(40) })
+  await assert.rejects(old, { name: 'AbortError' })
 })

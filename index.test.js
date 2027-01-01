@@ -243,6 +243,49 @@ test('conflicting placement under one open key fails before creating another end
   assert.equal(first.state, 'ready')
 })
 
+test('unregistered directories need a positive path match, even when lookup fails', async t => {
+  const f = fixture(t)
+  const open = cwd => f.tool('session_open').execute({ request_id: 'plain', cwd }, f.exec)
+  const first = await open('/work/one')
+  assert.equal(first.workspace_id, undefined)
+  await assert.rejects(open('/work/two'), { code: 'SESSION_NETWORK_IDEMPOTENCY_CONFLICT' })
+  f.ctx.workspaceRegistry.resolveByPath = async () => { throw new Error('lookup failed') }
+  await assert.rejects(open('/work/missing'), { code: 'SESSION_NETWORK_IDEMPOTENCY_CONFLICT' })
+  assert.equal((await open('/work/one')).session_id, first.session_id)
+  assert.equal(f.create.mock.callCount(), 1)
+})
+
+test('an earlier unknown symlink reservation reconciles with its canonical Host header', async t => {
+  const f = fixture(t)
+  const open = cwd => f.tool('session_open').execute({ request_id: 'legacy', cwd }, f.exec)
+  const first = await open('/work/alias')
+  const row = f.tables.endpoints.values().next().value
+  row.state = 'unknown'
+  f.sessions.get(first.session_id).header.cwd = '/work/real'
+  f.ctx.get = name => name === 'fs' ? {
+    resolve: async path => path === '/work/alias' ? '/work/real' : path,
+    processPath: path => path,
+  } : undefined
+  const recovered = await open('/work/alias')
+  assert.equal(recovered.state, 'ready')
+  assert.equal(recovered.cwd, '/work/real')
+  assert.equal((await open('/work/real')).session_id, first.session_id)
+  assert.equal(f.create.mock.callCount(), 1)
+})
+
+test('a deleted endpoint never reports ready or gets recreated on retry', async t => {
+  const f = fixture(t)
+  const peer = await openPeer(f)
+  f.sessions.delete(peer.session_id)
+  for (let index = 0; index < 2; index++) {
+    const retry = await openPeer(f)
+    assert.equal(retry.session_id, peer.session_id)
+    assert.equal(retry.state, 'unavailable')
+    assert.equal(retry.reused, true)
+  }
+  assert.equal(f.create.mock.callCount(), 1)
+})
+
 test('rejects endpoint creation from a subagent', async t => {
   const f = fixture(t)
   f.exec.agent = { ...f.caller, session: { header: { origin: 'subagent' } } }
@@ -274,6 +317,21 @@ test('delivers an opaque body with metadata and deduplicates exact sends', async
   assert.match(body, /DSH-SESSION-NETWORK v1/)
   assert.match(body, /"kind":"review"/)
   assert.ok(body.endsWith(args.message))
+})
+
+test('writer-held is a durable pre-delivery rejection', async t => {
+  const f = fixture(t)
+  const peer = await openPeer(f)
+  const args = { request_id: 'held', session_id: peer.session_id, message: 'test' }
+  f.ctx.tools.execute.mock.mockImplementationOnce(async () => ({
+    results: [{ result: { isError: true, error: { info: { code: 'session/writer-held' } } } }],
+  }))
+  const first = await f.tool('session_send').execute(args, f.exec)
+  assert.equal(first.status, 'rejected')
+  assert.equal(first.code, 'session/writer-held')
+  const retry = await f.tool('session_send').execute(args, f.exec)
+  assert.deepEqual(retry, { ...first, reused: true })
+  assert.equal(f.ctx.tools.execute.mock.callCount(), 1)
 })
 
 test('returns ambiguous send failures as unknown without retrying', async t => {

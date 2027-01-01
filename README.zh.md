@@ -29,13 +29,14 @@
 <a id="use-this-package"></a>
 ## 使用此包
 
-从 GitHub 将 `dsh-session-network` 安装到 DSH Web 配置中。
+从 GitHub 将 `dsh-session-network` 安装到 DSH Web 配置中。安装时固定完整提交 SHA，方便 Web 更新失败后恢复原版本。在 Bash 中执行：
 
-```sh
-dsh plugin --profile web add github:0xaskr/dsh-session-network
+```bash
+read -r sha _ < <(git ls-remote --exit-code https://github.com/0xaskr/dsh-session-network.git refs/heads/main)
+[[ $sha =~ ^[0-9a-f]{40}$ ]] && dsh plugin --profile web add "github:0xaskr/dsh-session-network#$sha" --save-exact
 ```
 
-DSH 会把包名加入 `dsh.profile.bundles`，并通过包内的 [`cordis.patch.yml`](cordis.patch.yml) 加载 `session-network` Host 条目。要固定版本，可以在 GitHub 安装源末尾加上 `#<提交 SHA>`。
+DSH 会把包名加入 `dsh.profile.bundles`，并通过包内的 [`cordis.patch.yml`](cordis.patch.yml) 加载 `session-network` Host 条目。
 
 该配置包需要 `ctx.tools`、`ctx.sessionController`、`ctx.sessionQuery`、`ctx.workingDirectory`、`ctx.workspaceRegistry` 和 `ctx.storageDomain`。它没有配置字段。组合必须提供 DSH Session 控制、Session 查询、Workspace 和 Storage Domain 服务。工具只允许顶层 Session 使用。
 
@@ -55,11 +56,13 @@ dsh-session-network-update --profile web --ref main --dry-run
 dsh-session-network-update --profile web --ref release-tag
 ```
 
-该助手用 `git ls-remote` 解析 ref，然后执行 `dsh plugin --profile web add github:0xaskr/dsh-session-network#<40 位 SHA> --save-exact`。它只修改所选 profile 的 `package.json` 和 lockfile，不修改本仓库，也不需要 `DSH_LOGIN_URL`。如果运行中的 Web Host 没有自动重新组合变更后的 bundle，请在命令完成后重启 Web Host。
+该助手用 `git ls-remote` 解析 ref，然后执行 `dsh plugin --profile web add github:0xaskr/dsh-session-network#<40 位 SHA> --save-exact`。它不修改本仓库，也不需要 `DSH_LOGIN_URL`。访问私有仓库请使用 Git 凭据助手或 SSH；`--source` 不接受内嵌凭据的 HTTP(S) 地址。如果运行中的 Web Host 没有自动重新组合变更后的 bundle，请在命令完成后重启 Web Host。
 
 ### 在 Web Plugins 页面更新
 
-安装包含 Client 部分的版本后，打开 **Plugins → GitHub 更新**。输入 `main`、release tag 或完整 commit SHA，点击 **检查更新**。该 Tab 会直接从 GitHub 读取 commit 和 `package.json`，再把固定的 `github:0xaskr/dsh-session-network#<40 位 SHA>` spec 交给 DSH 原生更新对话框；浏览器不会使用 npm，也不会自行执行安装器。目标 `package.json` 的版本必须高于当前安装版本。
+已安装的依赖必须在 profile 的 `package.json` 中固定到完整的 40 位 SHA，仅由 lockfile 记录提交不够。如果之前使用未固定的 GitHub 源、分支或 tag 安装，先[运行一次手动更新助手](#manual-update)固定提交。
+
+打开 **Plugins → GitHub 更新**。输入 `main`、release tag 或完整 commit SHA，点击 **检查更新**。该页会直接从 GitHub 读取 commit 和 `package.json`，再把固定的 `github:0xaskr/dsh-session-network#<40 位 SHA>` spec 交给 DSH 原生更新对话框；浏览器不会使用 npm，也不会自行执行安装器。目标 `package.json` 的版本必须高于当前安装版本。
 
 ### 启用消息投递
 
@@ -93,8 +96,9 @@ dsh-session-network-update --profile web --ref release-tag
 | `ready` | Host 已确认该地址对应的 Session。 |
 | `unknown` | Host 结果没有得到确认。使用完全相同的 open 请求重试以核实状态。 |
 | `archived` | 地址已经归档，插件没有改动它。 |
+| `unavailable` | 已确认过的 Session 不再存在，原地址不会重建。需要新端点时请使用新的 `request_id`。 |
 
-同一个 `request_id` 配合不同位置会被拒绝。创建失败不会换发新的 Session ID。打开端点不会创建任务，也不会发送初始消息。
+同一个 `request_id` 配合不同位置会被拒绝。符号链接和它指向的目录视为同一位置，即使目录未登记为 Workspace。创建失败不会换发新的 Session ID。打开端点不会创建任务，也不会发送初始消息。
 
 ### 发送不透明消息
 
@@ -118,7 +122,7 @@ dsh-session-network-update --profile web --ref release-tag
 | 结果 | 含义 |
 |---|---|
 | `accepted` | 收件方收件箱已接收消息，不代表收件方已经执行或回复。 |
-| `rejected` | Host 已确认投递前拒绝，例如目标已归档或由 subagent 路由占用。 |
+| `rejected` | Host 在消息入箱前拒绝投递，例如目标已归档、由 subagent 路由占用或被其他写入者锁定（`session/writer-held`）。 |
 | `unknown` | 投递或结果无法确认。重试会返回这个持久化结果，不会再次发送副本。 |
 
 完全相同的重复调用返回原结果，不会再次发送副本。包括自发自收在内的无效参数会在创建消息记录之前失败。

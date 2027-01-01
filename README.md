@@ -34,13 +34,14 @@ The bundle registers two tools inside DSH. Codex, Claude and other external clie
 <a id="use-this-package"></a>
 ## Use this package
 
-Install `dsh-session-network` from GitHub in the DSH Web profile.
+Install `dsh-session-network` in the DSH Web profile. Pin the full Git commit so the Web updater can restore this version if a later update fails. In Bash:
 
-```sh
-dsh plugin --profile web add github:0xaskr/dsh-session-network
+```bash
+read -r sha _ < <(git ls-remote --exit-code https://github.com/0xaskr/dsh-session-network.git refs/heads/main)
+[[ $sha =~ ^[0-9a-f]{40}$ ]] && dsh plugin --profile web add "github:0xaskr/dsh-session-network#$sha" --save-exact
 ```
 
-DSH adds the package to `dsh.profile.bundles` and loads the `session-network` Host entry from [`cordis.patch.yml`](cordis.patch.yml). To pin a revision, append `#<commit-sha>` to the GitHub source.
+DSH adds the package to `dsh.profile.bundles` and loads the `session-network` Host entry from [`cordis.patch.yml`](cordis.patch.yml).
 
 The bundle needs `ctx.tools`, `ctx.sessionController`, `ctx.sessionQuery`, `ctx.workingDirectory`, `ctx.workspaceRegistry`, and `ctx.storageDomain`. It has no configuration fields. A composition must provide DSH Session control, Session query, Workspace, and Storage Domain services. The tools are available to top-level Sessions only.
 
@@ -60,11 +61,13 @@ dsh-session-network-update --profile web --ref main --dry-run
 dsh-session-network-update --profile web --ref release-tag
 ```
 
-The helper resolves the ref with `git ls-remote`, then runs `dsh plugin --profile web add github:0xaskr/dsh-session-network#<40-char-sha> --save-exact`. It changes only the selected profile's `package.json` and lockfile; it does not modify this repository or require `DSH_LOGIN_URL`. Restart the Web Host after the command if the running profile does not recompose the changed bundle automatically.
+The helper resolves the ref with `git ls-remote`, then runs `dsh plugin --profile web add github:0xaskr/dsh-session-network#<40-char-sha> --save-exact`. It does not modify this repository or require `DSH_LOGIN_URL`. For private repositories use a Git credential helper or SSH; HTTP(S) credentials in `--source` are rejected. Restart the Web Host after the command if the running profile does not recompose the changed bundle automatically.
 
 ### Update from the Web Plugins page
 
-After installing a release that includes the Client half, open **Plugins → GitHub updates**. Enter `main`, a release tag, or a full commit SHA, then choose **Check for update**. The tab reads the commit and `package.json` directly from GitHub and hands the pinned `github:0xaskr/dsh-session-network#<40-char-sha>` spec to DSH's native update dialog; it does not use npm or execute an installer in the browser. The target `package.json` version must be newer than the installed version.
+The installed dependency must pin a full 40-character SHA in the profile manifest. A lockfile alone is not enough. If you installed from an unpinned GitHub source, branch, or tag, [run the manual updater](#manual-update) once to pin it.
+
+Open **Plugins → GitHub updates**. Enter `main`, a release tag, or a full commit SHA, then choose **Check for update**. The tab reads the commit and `package.json` directly from GitHub and hands the pinned `github:0xaskr/dsh-session-network#<40-char-sha>` spec to DSH's native update dialog; it does not use npm or execute an installer in the browser. The target `package.json` version must be newer than the installed version.
 
 ### Enable message delivery
 
@@ -98,8 +101,9 @@ The network deliberately leaves higher-level behavior to the caller. It has no r
 | `ready` | The Host confirmed the Session at that address. |
 | `unknown` | The Host outcome was not confirmed. Retry the exact open request to reconcile it. |
 | `archived` | The address is archived and was left untouched. |
+| `unavailable` | A previously confirmed Session can no longer be found. The address is not recreated. Use a new `request_id` for a new endpoint. |
 
-The same `request_id` with a different placement is rejected. A failed creation never receives a replacement Session ID. Opening an endpoint creates no task and sends no initial message.
+The same `request_id` with a different placement is rejected. A symlink and its target count as the same directory, even outside a Workspace. A failed creation never receives a replacement Session ID. Opening an endpoint creates no task and sends no initial message.
 
 ### Send an opaque message
 
@@ -123,7 +127,7 @@ Each message key is scoped to its sending Session. An exact repeat returns the o
 | Result | Meaning |
 |---|---|
 | `accepted` | The recipient inbox accepted the message. This says nothing about execution or reply. |
-| `rejected` | The Host confirmed a pre-delivery refusal, such as an archived or subagent-owned target. |
+| `rejected` | The Host refused delivery before inbox insertion, for example because the target is archived, subagent-owned, or held by another writer (`session/writer-held`). |
 | `unknown` | The delivery or its result could not be confirmed. Retry returns this durable result without sending a second copy. |
 
 An exact repeat returns the original result and never sends another copy. Invalid arguments, including a self target, fail before a message record is created.

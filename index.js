@@ -65,9 +65,21 @@ function workspaceDirectory(ctx, workspace) {
   return ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)
 }
 
-function placement(ctx, workspace, cwd) {
+function placement(workspace, cwd) {
   if (typeof cwd !== 'string' || !cwd) throw new Error('Session endpoint has no directory')
   return compact({ cwd, workspaceId: workspace?.id, workspace: workspace?.title })
+}
+
+// Match the path spelling the Session controller records in the header.
+async function canonicalDirectory(ctx, cwd) {
+  const fs = ctx.get?.('fs')
+  return fs === undefined ? cwd : fs.processPath(await fs.resolve(cwd))
+}
+
+async function directoryPlacement(ctx, path) {
+  const cwd = resolve(path)
+  const workspace = await ctx.workspaceRegistry.resolveByPath(cwd)
+  return placement(workspace, workspaceDirectory(ctx, workspace) ?? await canonicalDirectory(ctx, cwd))
 }
 
 async function resolvePlacement(ctx, caller, args) {
@@ -80,26 +92,22 @@ async function resolvePlacement(ctx, caller, args) {
     text(args.workspace_id, 'workspace_id', 256)
     const workspace = workspaces.find(item => item.id === args.workspace_id)
     if (!workspace) throw new Error(`Workspace ${args.workspace_id} was not found`)
-    return placement(ctx, workspace, workspaceDirectory(ctx, workspace))
+    return placement(workspace, workspaceDirectory(ctx, workspace))
   }
   if (args.cwd !== undefined) {
     text(args.cwd, 'cwd', 4096)
     if (!isAbsolute(args.cwd)) throw new TypeError('cwd must be an absolute directory')
-    const cwd = resolve(args.cwd)
-    const workspace = await registry.resolveByPath(cwd)
-    return placement(ctx, workspace, workspaceDirectory(ctx, workspace) ?? cwd)
+    return directoryPlacement(ctx, args.cwd)
   }
 
   const current = workspaces.find(item => item.sessionIds?.includes(caller.id))
-  if (current) return placement(ctx, current, workspaceDirectory(ctx, current))
+  if (current) return placement(current, workspaceDirectory(ctx, current))
 
   const currentCwd = ctx.workingDirectory.get(caller.session)
   if (typeof currentCwd !== 'string' || !isAbsolute(currentCwd)) {
     throw new Error('The caller has no absolute working directory')
   }
-  const cwd = resolve(currentCwd)
-  const workspace = await registry.resolveByPath(cwd)
-  return placement(ctx, workspace, workspaceDirectory(ctx, workspace) ?? cwd)
+  return directoryPlacement(ctx, currentCwd)
 }
 
 function validateEndpointSession(ctx, observation, record) {
@@ -117,6 +125,10 @@ async function storedPlacement(ctx, input, row) {
   if (input.workspace_id !== undefined && input.cwd !== undefined) {
     throw new TypeError('Choose workspace_id or cwd')
   }
+  // Older releases reserved the symlink spelling and then failed header validation.
+  const storedCwd = row.workspaceId === undefined && row.state === 'unknown'
+    ? await canonicalDirectory(ctx, row.cwd)
+    : row.cwd
   if (input.workspace_id !== undefined) {
     text(input.workspace_id, 'workspace_id', 256)
     if (input.workspace_id !== row.workspaceId) {
@@ -126,14 +138,17 @@ async function storedPlacement(ctx, input, row) {
     text(input.cwd, 'cwd', 4096)
     if (!isAbsolute(input.cwd)) throw new TypeError('cwd must be an absolute directory')
     const cwd = resolve(input.cwd)
-    if (cwd !== row.cwd) {
-      const workspace = await ctx.workspaceRegistry.resolveByPath(cwd).catch(() => undefined)
-      if (workspace?.id !== row.workspaceId) {
+    if (cwd !== storedCwd) {
+      const selected = await directoryPlacement(ctx, cwd).catch(() => undefined)
+      const matches = row.workspaceId === undefined
+        ? selected?.cwd === storedCwd
+        : selected?.workspaceId === row.workspaceId
+      if (!matches) {
         throw new Conflict(`request_id ${row.request} already has a different endpoint placement`)
       }
     }
   }
-  return compact({ workspaceId: row.workspaceId, workspace: row.workspace, cwd: row.cwd })
+  return compact({ workspaceId: row.workspaceId, workspace: row.workspace, cwd: storedCwd })
 }
 
 function endpointResult(row, reused = false, warning) {
@@ -166,6 +181,9 @@ async function openEndpoint(ctx, store, args, exec) {
       throw new Conflict(`request_id ${request} already has a different endpoint placement`)
     }
     if (row && row.sessionId !== sessionId) throw new Conflict('Stored endpoint address does not match the request')
+    if (row && row.cwd !== selected.cwd) {
+      row = { ...row, cwd: selected.cwd, fingerprint: digest([row.workspaceId ?? null, selected.cwd]) }
+    }
     if (!row) {
       row = await store.save('endpoints', operation, {
         owner: caller.id,
@@ -196,7 +214,8 @@ async function openEndpoint(ctx, store, args, exec) {
       }
     }
     if (row.state !== 'reserved' && row.state !== 'unknown') {
-      return endpointResult(row, true, 'The original endpoint is unavailable. No replacement was created.')
+      // Keep the confirmed reservation as a guard against recreating a deleted Session.
+      return endpointResult({ ...row, state: 'unavailable' }, true, 'The original endpoint is unavailable. No replacement was created.')
     }
 
     let persisted
@@ -254,6 +273,7 @@ const definiteRejections = new Set([
   'SESSION_MESSAGE_SUBAGENT_OWNED',
   'session/not-found',
   'session/agent-busy',
+  'session/writer-held',
 ])
 
 async function dispatch(ctx, exec, row, message) {
